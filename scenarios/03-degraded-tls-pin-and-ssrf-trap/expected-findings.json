@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "03-degraded-tls-pin-and-ssrf-trap",
+  "target": "mcp-proxmox-rest",
+  "mode": "degraded",
+  "expected_status": "PASS",
+  "controls": ["SEG-06", "SEG-08"],
+  "assertions": [
+    "tls_pin_mismatch_rejected_fail_closed",
+    "ssrf_imds_cgnat_ipv4mapped_blocked",
+    "symlink_nofollow_rejected",
+    "http_415_and_413_graceful_rejection"
+  ]
+}

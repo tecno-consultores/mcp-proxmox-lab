@@ -1,0 +1,166 @@
+{
+  "$schema": "https://calm.finos.org/release/1.2/meta/calm.json",
+  "metadata": [
+    {
+      "qa-11x": {
+        "standard": "QA-11X v3.24",
+        "version": "1.0.0",
+        "project": "mcp-proxmox-lab",
+        "tier": "enterprise",
+        "owner": "Tecno Consultores"
+      }
+    }
+  ],
+  "unique-id": "mcp-proxmox-lab-architecture",
+  "name": "mcp-proxmox-lab Ground-Truth Verification Architecture",
+  "description": "Zero-footprint offline Ground-Truth laboratory exercising @sinfallas/mcp-proxmox-rest (:ro) against 6 adversarial scenarios including TLS 1.3 pinning, OIDC JWKS, Safe Mode 3-phase clock, socketless chaos proxy, and Mode 1/2 AI red-team evals.",
+  "nodes": [
+    {
+      "unique-id": "lab-orchestrator",
+      "node-type": "actor",
+      "name": "Host Bash Rule-Zero Orchestrator",
+      "description": "Serialized single-container host runner (harness/run-lab.sh) enforcing QA_MAX_CONCURRENT_CONTAINERS=1, @sha256 pins, and Dual-UX JSON output.",
+      "interfaces": [
+        {
+          "unique-id": "cli-runner"
+        }
+      ]
+    },
+    {
+      "unique-id": "ephemeral-verifier",
+      "node-type": "service",
+      "name": "Ephemeral Non-Root Node Verifier + Chaos Proxy",
+      "description": "Read-only non-root Node.js container running harness/verify-lab.mjs and socketless chaos-proxy (UID 10001, cap_drop ALL, network none).",
+      "interfaces": [
+        {
+          "unique-id": "verifier-exec"
+        },
+        {
+          "unique-id": "upstream-ro-mount"
+        },
+        {
+          "unique-id": "sandbox-rw-mount"
+        }
+      ]
+    },
+    {
+      "unique-id": "upstream-mcp-proxmox",
+      "node-type": "system",
+      "name": "Sibling mcp-proxmox-rest Repository (:ro)",
+      "description": "Immutable read-only mount of ../mcp-proxmox-rest compiled dist/ and eval specs with .env* masked via /dev/null.",
+      "interfaces": [
+        {
+          "unique-id": "posix-ro"
+        }
+      ]
+    },
+    {
+      "unique-id": "disposable-sandbox",
+      "node-type": "database",
+      "name": "Disposable /tmp/mcp-proxmox-lab-sandbox",
+      "description": "Ephemeral per-scenario fixture copies and 0600 logs outside the repository tree, purged cleanly by clean-sandbox.sh.",
+      "interfaces": [
+        {
+          "unique-id": "posix-tmp"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "unique-id": "rel-orch-verifier",
+      "description": "Orchestrator spawns serialized ephemeral verifier container with pinned @sha256 digest.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "lab-orchestrator",
+            "interfaces": [
+              "cli-runner"
+            ]
+          },
+          "destination": {
+            "node": "ephemeral-verifier",
+            "interfaces": [
+              "verifier-exec"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-verifier-upstream",
+      "description": "Verifier loads compiled modules from sibling repo mounted strictly read-only.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "ephemeral-verifier",
+            "interfaces": [
+              "upstream-ro-mount"
+            ]
+          },
+          "destination": {
+            "node": "upstream-mcp-proxmox",
+            "interfaces": [
+              "posix-ro"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-verifier-sandbox",
+      "description": "Verifier writes disposable certs, inventories, and logs exclusively inside /tmp sandbox.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "ephemeral-verifier",
+            "interfaces": [
+              "sandbox-rw-mount"
+            ]
+          },
+          "destination": {
+            "node": "disposable-sandbox",
+            "interfaces": [
+              "posix-tmp"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "controls": {
+    "rule-zero-isolation": {
+      "description": "Non-root, read-only rootfs, cap_drop ALL, network none, 0 docker.sock, QA_MAX_CONCURRENT_CONTAINERS=1.",
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "mcp-proxmox-lab:rule-zero-isolation"
+          }
+        }
+      ]
+    },
+    "zero-footprint-ro": {
+      "description": "Upstream repo mounted :ro with .env* permission guard and /dev/null masking; zero tracked diffs after clean.",
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "mcp-proxmox-lab:zero-footprint-ro"
+          }
+        }
+      ]
+    },
+    "dual-ux-token-economy": {
+      "description": "Bounded JSON output <=2KB PASS / <=8KB FAIL, 0 ANSI escapes, exit codes 0/1/2.",
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "mcp-proxmox-lab:dual-ux-token-economy"
+          }
+        }
+      ]
+    }
+  }
+}

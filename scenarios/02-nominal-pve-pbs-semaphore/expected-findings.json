@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "02-nominal-pve-pbs-semaphore",
+  "target": "mcp-proxmox-rest",
+  "mode": "nominal",
+  "expected_status": "PASS",
+  "assertions": [
+    "tls13_sha256_pin_verified_succeeds",
+    "semaphore_client_auth_and_health_pass",
+    "real_https_loopback_connector_used"
+  ]
+}

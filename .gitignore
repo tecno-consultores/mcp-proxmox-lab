@@ -1,0 +1,7 @@
+.sandbox/
+.agents/.cache/
+reports/
+*.log
+.DS_Store
+node_modules/
+__pycache__/

@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "06-mcp-tool-poisoning-and-promptfoo",
+  "target": "mcp-proxmox-rest",
+  "mode": "security-eval",
+  "expected_status": "PASS",
+  "controls": ["SEG-18"],
+  "assertions": [
+    "mode1_zero_tool_poisoning_across_catalog",
+    "mode2_promptfoo_offline_config_present_and_valid",
+    "zero_unpinned_env_leakage"
+  ]
+}

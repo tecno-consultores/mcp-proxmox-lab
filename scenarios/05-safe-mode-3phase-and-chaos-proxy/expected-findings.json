@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "05-safe-mode-3phase-and-chaos-proxy",
+  "target": "mcp-proxmox-rest",
+  "mode": "degraded",
+  "expected_status": "PASS",
+  "controls": ["SEG-07", "ARQ-01"],
+  "assertions": [
+    "socketless_chaos_proxy_503_and_reset_handled",
+    "safe_mode_3phase_clock_active_cooldown_expired",
+    "circuit_breaker_opens_on_repeated_503"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "04-oidc-jwks-and-rbac-trap",
+  "target": "mcp-proxmox-rest",
+  "mode": "degraded",
+  "expected_status": "PASS",
+  "controls": ["SEG-08"],
+  "assertions": [
+    "valid_oidc_jwt_accepted_via_live_jwks",
+    "wrong_issuer_audience_rejected",
+    "expired_jwt_rejected",
+    "rbac_readonly_blocks_mutations"
+  ]
+}
