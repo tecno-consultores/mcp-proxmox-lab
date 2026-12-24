@@ -4,7 +4,7 @@
     {
       "qa-11x": {
         "standard": "QA-11X v3.24",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "project": "mcp-proxmox-lab",
         "tier": "enterprise",
         "owner": "Tecno Consultores"
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-lab-architecture",
   "name": "mcp-proxmox-lab Ground-Truth Verification Architecture",
-  "description": "Zero-footprint offline Ground-Truth laboratory exercising @sinfallas/mcp-proxmox-rest (:ro) against 6 adversarial scenarios including TLS 1.3 pinning, OIDC JWKS, Safe Mode 3-phase clock, socketless chaos proxy, and Mode 1/2 AI red-team evals.",
+  "description": "Zero-footprint offline Ground-Truth laboratory exercising @sinfallas/mcp-proxmox-rest (:ro) against 7 adversarial scenarios including TLS 1.3 pinning, OIDC JWKS, Safe Mode v2 PlanStore, socketless chaos proxy, Mode 1/2 AI red-team evals, and v2.2.0 curated LXC/VM guest provisioning.",
   "nodes": [
     {
       "unique-id": "lab-orchestrator",
