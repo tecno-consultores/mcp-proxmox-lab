@@ -1,5 +1,15 @@
 # Changelog — `mcp-proxmox-lab`
 
+## [Unreleased]
+
+## [1.1.0] - 2026-12-24
+
+### Added
+- Scenario `07-curated-guest-provisioning` verifying `@sinfallas/mcp-proxmox-rest` `v2.2.0` (`REQ-083..REQ-088`): LXC Docker paused flow (zero `features`, `start: 0`, `manual_next_step`), LXC non-Docker start flow + PBS coverage warning, and QEMU Cloud-Init URL-encoded `sshkeys` + grow-only resize.
+
+### Changed
+- Updated Scenario `05-safe-mode-3phase-and-chaos-proxy` for Safe Mode v2 (`PlanStore` independent approval code consumption).
+
 ## [1.0.0] - 2026-12-22
 
 ### Added

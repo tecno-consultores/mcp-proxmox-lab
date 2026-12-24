@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "07-curated-guest-provisioning",
+  "target": "mcp-proxmox-rest",
+  "mode": "nominal-and-guardrail",
+  "expected_status": "PASS",
+  "controls": ["REQ-083", "REQ-084", "REQ-085", "REQ-086", "REQ-087", "REQ-088"],
+  "assertions": [
+    "lxc_docker_paused_zero_features_manual_next_step",
+    "lxc_non_docker_starts_cleanly_with_pbs_warning",
+    "qemu_cloud_init_urlencoded_sshkeys_grow_only_resize",
+    "pbs_backup_coverage_and_upid_timeout_non_destructive"
+  ]
+}

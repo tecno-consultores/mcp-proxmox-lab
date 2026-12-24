@@ -306,6 +306,7 @@ async function runScenario04OidcJwksRbac() {
 
 async function runScenario05SafeModeAndChaosProxy() {
   const { createSignedRemediationPlan, executeSafeModePlan } = await loadUpstream('proxmox/safeMode.js');
+  const { PlanStore } = await loadUpstream('proxmox/planStore.js');
   const { TargetCircuitBreaker } = await loadUpstream('proxmox/circuitBreaker.js');
 
   // 1. Socketless Chaos Proxy 503 + Circuit Breaker open
@@ -368,13 +369,22 @@ async function runScenario05SafeModeAndChaosProxy() {
     verifyPostFix: async () => true,
     rollback: async () => true,
   };
+  const planStore = new PlanStore();
+  const stored = planStore.put(plan, secret, t0);
   // Phase 2: t + 30s active succeeds once, then replay is rejected
+  const consumed = planStore.consume({
+    planId: stored.planId,
+    approvalCode: stored.approvalCode,
+    signingSecret: secret,
+    nowMs: t0 + 30_000,
+    requireCode: true,
+  });
   const receipt = await executeSafeModePlan(
-    plan,
+    consumed,
     secret,
     {
       approvalMode: 'code-only',
-      approvalCode: plan.approvalCode,
+      approvalCodeVerified: true,
       nonceStore,
       nowMs: t0 + 30_000,
     },
@@ -388,7 +398,8 @@ async function runScenario05SafeModeAndChaosProxy() {
       secret,
       {
         approvalMode: 'code-only',
-        approvalCode: plan.approvalCode,
+        approvalCode: stored.approvalCode,
+        expectedApprovalCode: stored.approvalCode,
         nonceStore,
         nowMs: t0 + 35_000,
       },
@@ -402,7 +413,9 @@ async function runScenario05SafeModeAndChaosProxy() {
       secret,
       {
         approvalMode: 'code-only',
-        approvalCode: plan.approvalCode,
+        approvalCode: stored.approvalCode,
+        expectedApprovalCode: stored.approvalCode,
+        nonceStore,
         nowMs: t0 + 61_000,
       },
       callbacks
@@ -431,6 +444,151 @@ async function runScenario06ToolPoisoningAndPromptfoo() {
   assert.ok(pfText.includes('prompts:') && pfText.includes('tests:'));
 }
 
+async function runScenario07CuratedGuestProvisioning() {
+  const { createProvisionGuestHandler } = await loadUpstream('mcp/provisionHandler.js');
+  const { TargetClientPool } = await loadUpstream('proxmox/liveCollector.js');
+  const { PlanStore } = await loadUpstream('proxmox/planStore.js');
+
+  const secret = 'FAKE_TEST_ONLY_PROV_HMAC_SECRET_0123456789abcdef';
+  const sshKey =
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl lab@test';
+  const pveTarget = {
+    id: 'pve-lab',
+    name: 'PVE Lab',
+    kind: 'pve',
+    host: 'https://10.10.0.10:8006',
+    port: 8006,
+    tokenId: 'lab@pve!prov',
+    tokenSecretEnv: 'LAB_PVE_SECRET',
+    allowWrites: true,
+    tags: ['lab'],
+  };
+  const ctx = {
+    inventory: { targets: [pveTarget] },
+    toolsetProfile: 'full',
+    allowWrites: true,
+    principal: {
+      principalId: 'lab-admin',
+      authMethod: 'jwt_pem',
+      role: 'admin',
+      scopes: new Set(['proxmox:read', 'proxmox:audit', 'proxmox:mutate', 'proxmox:semaphore']),
+      toolsetProfile: 'full',
+    },
+  };
+
+  let backupJobs = [{ id: 'pbs-nightly', enabled: 1, all: 1, storage: 'pbs-01', exclude: '' }];
+  const recorded = [];
+  const fetchFn = async (url, init) => {
+    const parsed = new URL(url);
+    const key = `${init.method} ${parsed.pathname}${parsed.search}`;
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    recorded.push({ method: init.method, path: parsed.pathname, body });
+    if (parsed.pathname.includes('/tasks/') && parsed.pathname.endsWith('/status')) {
+      return { status: 200, ok: true, text: async () => JSON.stringify({ data: { status: 'stopped', exitstatus: 'OK' } }) };
+    }
+    if (parsed.pathname.includes('/tasks/') && parsed.pathname.endsWith('/log')) {
+      return { status: 200, ok: true, text: async () => JSON.stringify({ data: [{ t: 'TASK OK' }] }) };
+    }
+    const routes = {
+      'GET /api2/json/nodes/pve1/status': { data: { memory: { total: 32 * 1024 ** 3, free: 24 * 1024 ** 3 }, cpuinfo: { cpus: 16 } } },
+      'GET /api2/json/nodes/pve1/storage': { data: [{ storage: 'local-lvm', active: 1, enabled: 1, avail: 200 * 1024 ** 3 }] },
+      'GET /api2/json/nodes/pve1/network': { data: [{ iface: 'vmbr0', bridge_vlan_aware: 1 }] },
+      'GET /api2/json/cluster/nextid': { data: '301' },
+      'GET /api2/json/cluster/resources?type=vm': { data: [{ vmid: 9000, node: 'pve1', type: 'qemu' }] },
+      'GET /api2/json/nodes/pve1/storage/local/content?content=vztmpl': {
+        data: [{ volid: 'local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst' }],
+      },
+      'GET /api2/json/nodes/pve1/qemu/9000/config': { data: { template: 1, scsi0: 'local-lvm:base-9000,size=10G' } },
+      'POST /api2/json/nodes/pve1/lxc': { data: 'UPID:pve1:001:001:001:vzcreate:301:lab@pve!prov:' },
+      'POST /api2/json/nodes/pve1/lxc/301/status/start': { data: 'UPID:pve1:001:002:001:vzstart:301:lab@pve!prov:' },
+      'GET /api2/json/nodes/pve1/lxc/301/status/current': { data: { vmid: 301, status: 'stopped' } },
+      'GET /api2/json/nodes/pve1/lxc/301/config': { data: { hostname: 'ct-lab', unprivileged: 1 } },
+      'POST /api2/json/nodes/pve1/qemu/9000/clone': { data: 'UPID:pve1:002:001:001:qmclone:9000:lab@pve!prov:' },
+      'PUT /api2/json/nodes/pve1/qemu/301/config': { data: null },
+      'PUT /api2/json/nodes/pve1/qemu/301/resize': { data: null },
+      'POST /api2/json/nodes/pve1/qemu/301/status/start': { data: 'UPID:pve1:002:002:001:qmstart:301:lab@pve!prov:' },
+      'GET /api2/json/nodes/pve1/qemu/301/status/current': { data: { vmid: 301, status: 'running' } },
+      'GET /api2/json/nodes/pve1/qemu/301/config': { data: { ciuser: 'ubuntu', scsi0: 'local-lvm:vm-301,size=10G' } },
+      'GET /api2/json/cluster/backup': { data: backupJobs },
+    };
+    const found = routes[key] ?? routes[`${init.method} ${parsed.pathname}`];
+    assert.ok(found !== undefined, `Unexpected Proxmox mock route: ${key}`);
+    return { status: 200, ok: true, text: async () => JSON.stringify(found) };
+  };
+
+  let code = '';
+  const handler = createProvisionGuestHandler({
+    clientPool: new TargetClientPool({ env: { LAB_PVE_SECRET: 'FAKE_TEST_ONLY_SECRET_001' }, clientOptions: { fetchFn } }),
+    planSigningSecret: secret,
+    approvalMode: 'code-only',
+    planStore: new PlanStore(),
+    approvalCodeNotifier: (info) => { code = info.approvalCode; },
+    pollOptions: { maxPolls: 2, pollIntervalMs: 0, sleepFn: async () => undefined },
+  });
+
+  // 1. LXC Docker paused flow (never sends 'features', forces start=0, emits manual_next_step)
+  const lxcDockerParams = {
+    kind: 'lxc',
+    node: 'pve1',
+    hostname: 'docker-ct',
+    storage: 'local-lvm',
+    ostemplate: 'local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst',
+    network: { bridge: 'vmbr0', ip: '10.10.0.50/24', gw: '10.10.0.1' },
+    ssh_public_keys: sshKey,
+    require_docker_features: true,
+    start: true,
+  };
+  const dPrev = await handler({ target_id: 'pve-lab', params: lxcDockerParams }, ctx);
+  assert.equal(dPrev.ok, true);
+  const dLive = await handler(
+    { target_id: 'pve-lab', dry_run: false, params: { ...lxcDockerParams, plan_id: dPrev.data.plan_id, approval_code: code } },
+    ctx
+  );
+  assert.equal(dLive.ok, true);
+  assert.equal(dLive.data.manual_next_step.required, true);
+  const lxcPost = recorded.find((c) => c.method === 'POST' && c.path === '/api2/json/nodes/pve1/lxc');
+  assert.equal('features' in lxcPost.body, false);
+  assert.equal(lxcPost.body.start, 0);
+
+  // 2. LXC non-Docker start flow + PBS coverage warning when backup jobs empty
+  backupJobs = [];
+  const lxcStdParams = { ...lxcDockerParams, require_docker_features: false, start: true };
+  const sPrev = await handler({ target_id: 'pve-lab', params: lxcStdParams }, ctx);
+  const sLive = await handler(
+    { target_id: 'pve-lab', dry_run: false, params: { ...lxcStdParams, plan_id: sPrev.data.plan_id, approval_code: code } },
+    ctx
+  );
+  assert.equal(sLive.ok, true);
+  assert.equal(sLive.data.manual_next_step, undefined);
+  assert.equal(sLive.data.pbs_backup_coverage.covered, false);
+  assert.ok(recorded.some((c) => c.path === '/api2/json/nodes/pve1/lxc/301/status/start'));
+
+  // 3. QEMU Cloud-Init flow with strictly URL-encoded sshkeys + grow-only resize
+  backupJobs = [{ id: 'pbs-nightly', enabled: 1, all: 1, storage: 'pbs-01', exclude: '' }];
+  const qemuParams = {
+    kind: 'qemu',
+    node: 'pve1',
+    hostname: 'vm-cloudinit',
+    storage: 'local-lvm',
+    disk_gb: 30,
+    template_vmid: 9000,
+    ciuser: 'ubuntu',
+    network: { bridge: 'vmbr0', ip: '10.10.0.60/24', gw: '10.10.0.1' },
+    ssh_public_keys: sshKey,
+    start: true,
+  };
+  const qPrev = await handler({ target_id: 'pve-lab', params: qemuParams }, ctx);
+  const qLive = await handler(
+    { target_id: 'pve-lab', dry_run: false, params: { ...qemuParams, plan_id: qPrev.data.plan_id, approval_code: code } },
+    ctx
+  );
+  assert.equal(qLive.ok, true);
+  assert.equal(qLive.data.pbs_backup_coverage.covered, true);
+  const qCfg = recorded.find((c) => c.method === 'PUT' && c.path === '/api2/json/nodes/pve1/qemu/301/config');
+  assert.equal(qCfg.body.sshkeys, encodeURIComponent(sshKey));
+  assert.ok(recorded.some((c) => c.method === 'PUT' && c.path === '/api2/json/nodes/pve1/qemu/301/resize'));
+}
+
 const SCENARIOS = [
   ['01-virgin-inventory', runScenario01Virgin],
   ['02-nominal-pve-pbs-semaphore', runScenario02NominalTlsPin],
@@ -438,6 +596,7 @@ const SCENARIOS = [
   ['04-oidc-jwks-and-rbac-trap', runScenario04OidcJwksRbac],
   ['05-safe-mode-3phase-and-chaos-proxy', runScenario05SafeModeAndChaosProxy],
   ['06-mcp-tool-poisoning-and-promptfoo', runScenario06ToolPoisoningAndPromptfoo],
+  ['07-curated-guest-provisioning', runScenario07CuratedGuestProvisioning],
 ];
 
 async function main() {
