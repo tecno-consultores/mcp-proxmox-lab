@@ -52,25 +52,83 @@ EOF
 
 json_escape() {
   local s="$1"
+  s="$(printf '%s' "${s}" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177')"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
-  s="${s//$'\r'/}"
+  s="${s//$'\r'/\\r}"
   s="${s//$'\t'/\\t}"
   printf '%s' "${s}"
 }
 
 strip_ansi() {
-  sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g'
+  LC_ALL=C sed -E \
+    -e $'s/\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)//g' \
+    -e $'s/\x1b\\[[0-9;?=>]*[ -\\/]*[@-~]//g' \
+    -e $'s/\x1b[@-Z\\\\-_]//g' \
+  | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177'
+}
+
+byte_len() {
+  LC_ALL=C printf '%s' "$1" | wc -c | tr -d '[:space:]'
 }
 
 emit_error_json() {
   local rc="$1" cmd="$2" msg="$3"
   local esc_cmd esc_msg
   esc_cmd="$(json_escape "${cmd}")"
-  esc_msg="$(json_escape "$(printf '%s' "${msg}" | strip_ansi | tr '\n' ' ' | cut -c1-400)")"
+  esc_msg="$(json_escape "$(printf '%s' "${msg}" | strip_ansi | tr '\n' ' ' | LC_ALL=C head -c 400)")"
   printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s"}\n' \
     "${LAB_NAME}" "${esc_cmd}" "${rc}" "${SECONDS}" "${esc_msg}"
+}
+
+emit_pass_json() {
+  local cmd="$1" summary="$2" log_path="$3"
+  local esc_cmd esc_sum esc_log out
+  esc_cmd="$(json_escape "${cmd}")"
+  esc_sum="$(json_escape "$(printf '%s' "${summary}" | strip_ansi | tr '\n' ' ' | LC_ALL=C head -c 240)")"
+  if [ -n "${log_path}" ]; then
+    esc_log="$(json_escape "${log_path}")"
+    out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"%s","exit_code":0,"duration_seconds":%d,"summary":"%s","log_path":"%s"}' \
+      "${LAB_NAME}" "${esc_cmd}" "${SECONDS}" "${esc_sum}" "${esc_log}")"
+    if [ "$(byte_len "${out}")" -gt 2047 ]; then
+      esc_sum="$(json_escape "$(printf '%s' "${summary}" | strip_ansi | tr '\n' ' ' | LC_ALL=C head -c 80)")"
+      out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"%s","exit_code":0,"duration_seconds":%d,"summary":"%s","log_path":"%s"}' \
+        "${LAB_NAME}" "${esc_cmd}" "${SECONDS}" "${esc_sum}" "${esc_log}")"
+    fi
+  else
+    out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"%s","exit_code":0,"duration_seconds":%d,"summary":"%s"}' \
+      "${LAB_NAME}" "${esc_cmd}" "${SECONDS}" "${esc_sum}")"
+  fi
+  if [ "$(byte_len "${out}")" -gt 2047 ]; then
+    out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"%s","exit_code":0,"duration_seconds":%d,"summary":"PASS"}' \
+      "${LAB_NAME}" "${esc_cmd}" "${SECONDS}")"
+  fi
+  printf '%s\n' "${out}"
+}
+
+emit_fail_json() {
+  local rc="$1" cmd="$2" log_path="$3" raw_tail="$4"
+  local esc_cmd esc_log esc_tail out max_raw=3500
+  esc_cmd="$(json_escape "${cmd}")"
+  esc_log="$(json_escape "${log_path}")"
+  local cur_raw
+  cur_raw="$(printf '%s' "${raw_tail}" | LC_ALL=C tail -c "${max_raw}")"
+  while :; do
+    esc_tail="$(json_escape "${cur_raw}")"
+    out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s failed (exit %d)","log_path":"%s","tail":"%s"}' \
+      "${LAB_NAME}" "${esc_cmd}" "${rc}" "${SECONDS}" "${esc_cmd}" "${rc}" "${esc_log}" "${esc_tail}")"
+    if [ "$(byte_len "${out}")" -le 8191 ] || [ "${max_raw}" -le 64 ]; then
+      break
+    fi
+    max_raw=$((max_raw * 3 / 4))
+    cur_raw="$(printf '%s' "${raw_tail}" | LC_ALL=C tail -c "${max_raw}")"
+  done
+  if [ "$(byte_len "${out}")" -gt 8191 ]; then
+    out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s failed (exit %d)"}' \
+      "${LAB_NAME}" "${esc_cmd}" "${rc}" "${SECONDS}" "${esc_cmd}" "${rc}")"
+  fi
+  printf '%s\n' "${out}"
 }
 
 assert_rule_zero() {
@@ -89,6 +147,12 @@ assert_rule_zero() {
   if [ ! -d "${UPSTREAM_ABS}" ]; then
     echo "ERROR: Upstream sibling repo not found: ${UPSTREAM_ABS}" >&2
     return 1
+  fi
+  if [ ! -f "${UPSTREAM_ABS}/dist/index.js" ]; then
+    if [ ! -f "${UPSTREAM_ABS}/src/index.ts" ] || [ ! -f "${UPSTREAM_ABS}/tsconfig.json" ] || [ ! -f "${UPSTREAM_ABS}/node_modules/typescript/bin/tsc" ]; then
+      echo "ERROR [PREFLIGHT]: Compiled upstream dist/index.js not found in '${UPSTREAM_ABS}' (and TypeScript source/toolchain unavailable for :ro sandbox compile). Run 'make qa-build' in ${UPSTREAM_ABS} first." >&2
+      return 1
+    fi
   fi
   local envf
   for envf in "${UPSTREAM_ABS}"/.env*; do
@@ -187,14 +251,37 @@ while [ "$#" -gt 0 ]; do
     -q|--quiet) QUIET_MODE=1; shift ;;
     --json) JSON_MODE=1; QUIET_MODE=1; shift ;;
     --tail)
-      [ "$#" -ge 2 ] || { [ "${JSON_MODE}" -eq 1 ] && emit_error_json 2 "cli" "--tail requires value"; exit 2; }
+      if [ "$#" -lt 2 ]; then
+        if [ "${JSON_MODE}" -eq 1 ]; then
+          emit_error_json 2 "cli" "--tail requires value"
+        else
+          echo "ERROR: --tail requires a positive integer value" >&2
+        fi
+        exit 2
+      fi
       TAIL_LINES="$2"; shift 2 ;;
     --log-dir)
-      [ "$#" -ge 2 ] || { [ "${JSON_MODE}" -eq 1 ] && emit_error_json 2 "cli" "--log-dir requires value"; exit 2; }
+      if [ "$#" -lt 2 ]; then
+        if [ "${JSON_MODE}" -eq 1 ]; then
+          emit_error_json 2 "cli" "--log-dir requires value"
+        else
+          echo "ERROR: --log-dir requires a directory path" >&2
+        fi
+        exit 2
+      fi
       CUSTOM_LOG_DIR="$2"; shift 2 ;;
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
+
+if ! [[ "${TAIL_LINES}" =~ ^[1-9][0-9]*$ ]]; then
+  if [ "${JSON_MODE}" -eq 1 ]; then
+    emit_error_json 2 "cli" "--tail must be a positive integer (got '${TAIL_LINES}')"
+  else
+    echo "ERROR: --tail must be a positive integer (got '${TAIL_LINES}')" >&2
+  fi
+  exit 2
+fi
 
 CMD="${POSITIONAL[0]:-help}"
 CMD_ARGS=("${POSITIONAL[@]:1}")
@@ -250,9 +337,16 @@ fi
 
 TEMP_LOG_DIR=""
 if [ -n "${CUSTOM_LOG_DIR}" ]; then
-  mkdir -p "${CUSTOM_LOG_DIR}"
-  chmod 0700 "${CUSTOM_LOG_DIR}"
-  LOG_DIR="${CUSTOM_LOG_DIR}"
+  VALIDATED_LOG_DIR=""
+  if ! resolve_and_validate_log_dir "${CUSTOM_LOG_DIR}" "${LAB_ROOT}" "${UPSTREAM_ABS}" VALIDATED_LOG_DIR "--log-dir"; then
+    if [ "${JSON_MODE}" -eq 1 ]; then
+      emit_error_json 2 "${CMD}" "Invalid --log-dir path (must be absolute, symlink-free, and outside repo roots)"
+    fi
+    exit 2
+  fi
+  mkdir -p "${VALIDATED_LOG_DIR}"
+  chmod 0700 "${VALIDATED_LOG_DIR}"
+  LOG_DIR="${VALIDATED_LOG_DIR}"
 elif [ "${CMD}" = "clean" ]; then
   TEMP_LOG_DIR="$(mktemp -d "/tmp/${LAB_NAME}-clean.XXXXXX")"
   chmod 0700 "${TEMP_LOG_DIR}"
@@ -282,29 +376,16 @@ if [ "${RUN_RC}" -eq 0 ]; then
     LOG_FILE=""
   fi
   if [ "${JSON_MODE}" -eq 1 ]; then
-    ESC_CMD="$(json_escape "${CMD}")"
-    ESC_SUM="$(json_escape "$(printf '%s' "${RAW_SUMMARY}" | cut -c1-240)")"
-    if [ -n "${LOG_FILE}" ]; then
-      ESC_LOG="$(json_escape "${LOG_FILE}")"
-      printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"%s","exit_code":0,"duration_seconds":%d,"summary":"%s","log_path":"%s"}\n' \
-        "${LAB_NAME}" "${ESC_CMD}" "${SECONDS}" "${ESC_SUM}" "${ESC_LOG}"
-    else
-      printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"%s","exit_code":0,"duration_seconds":%d,"summary":"%s"}\n' \
-        "${LAB_NAME}" "${ESC_CMD}" "${SECONDS}" "${ESC_SUM}"
-    fi
+    emit_pass_json "${CMD}" "${RAW_SUMMARY}" "${LOG_FILE}"
   else
     printf 'PASS %-16s (%ds) %s\n' "${CMD}" "${SECONDS}" "${RAW_SUMMARY}"
   fi
   exit 0
 fi
 
-RAW_TAIL="$(tail -n "${TAIL_LINES}" "${LOG_FILE}" | strip_ansi | cut -c1-3500)"
+RAW_TAIL="$(tail -n "${TAIL_LINES}" "${LOG_FILE}" | strip_ansi | LC_ALL=C tail -c 3500)"
 if [ "${JSON_MODE}" -eq 1 ]; then
-  ESC_CMD="$(json_escape "${CMD}")"
-  ESC_LOG="$(json_escape "${LOG_FILE}")"
-  ESC_TAIL="$(json_escape "${RAW_TAIL}")"
-  printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s failed (exit %d)","log_path":"%s","tail":"%s"}\n' \
-    "${LAB_NAME}" "${ESC_CMD}" "${RUN_RC}" "${SECONDS}" "${ESC_CMD}" "${RUN_RC}" "${ESC_LOG}" "${ESC_TAIL}"
+  emit_fail_json "${RUN_RC}" "${CMD}" "${LOG_FILE}" "${RAW_TAIL}"
 else
   printf 'FAIL %-16s (exit=%d, duration=%ds, log=%s)\n%s\n' "${CMD}" "${RUN_RC}" "${SECONDS}" "${LOG_FILE}" "${RAW_TAIL}" >&2
 fi

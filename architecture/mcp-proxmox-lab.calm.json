@@ -130,6 +130,7 @@
   ],
   "controls": {
     "rule-zero-isolation": {
+      "enabled": true,
       "description": "Non-root, read-only rootfs, cap_drop ALL, network none, 0 docker.sock, QA_MAX_CONCURRENT_CONTAINERS=1.",
       "requirements": [
         {
@@ -138,9 +139,17 @@
             "control-id": "mcp-proxmox-lab:rule-zero-isolation"
           }
         }
+      ],
+      "nodes": [
+        "lab-orchestrator",
+        "ephemeral-verifier"
+      ],
+      "relationships": [
+        "rel-orch-verifier"
       ]
     },
     "zero-footprint-ro": {
+      "enabled": true,
       "description": "Upstream repo mounted :ro with .env* permission guard and /dev/null masking; zero tracked diffs after clean.",
       "requirements": [
         {
@@ -149,9 +158,19 @@
             "control-id": "mcp-proxmox-lab:zero-footprint-ro"
           }
         }
+      ],
+      "nodes": [
+        "ephemeral-verifier",
+        "upstream-mcp-proxmox",
+        "disposable-sandbox"
+      ],
+      "relationships": [
+        "rel-verifier-upstream",
+        "rel-verifier-sandbox"
       ]
     },
     "dual-ux-token-economy": {
+      "enabled": true,
       "description": "Bounded JSON output <=2KB PASS / <=8KB FAIL, 0 ANSI escapes, exit codes 0/1/2.",
       "requirements": [
         {
@@ -160,6 +179,12 @@
             "control-id": "mcp-proxmox-lab:dual-ux-token-economy"
           }
         }
+      ],
+      "nodes": [
+        "lab-orchestrator"
+      ],
+      "relationships": [
+        "rel-orch-verifier"
       ]
     }
   }

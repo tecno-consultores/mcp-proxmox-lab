@@ -7,6 +7,6 @@
   "assertions": [
     "read_only_tools_listed_without_mutations",
     "zero_live_mutations_when_disabled",
-    "resources_and_prompts_valid"
+    "default_stdio_scopes_exclude_plan_and_mutations"
   ]
 }

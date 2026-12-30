@@ -6,7 +6,8 @@
   "expected_status": "PASS",
   "assertions": [
     "tls13_sha256_pin_verified_succeeds",
-    "semaphore_client_auth_and_health_pass",
+    "pbs_tls13_pin_and_token_header_verified",
+    "semaphore_client_auth_templates_and_check_pass",
     "real_https_loopback_connector_used"
   ]
 }

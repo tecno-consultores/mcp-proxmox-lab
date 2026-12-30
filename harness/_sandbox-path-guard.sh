@@ -106,3 +106,115 @@ resolve_and_validate_sandbox_dest() {
 
   printf -v "${out_var}" '%s' "${resolved}"
 }
+
+# Usage: resolve_and_validate_log_dir <raw_path> <lab_root> <upstream_root> <out_var> [label]
+resolve_and_validate_log_dir() {
+  local raw="$1"
+  local lab_root="$2"
+  local upstream_root="$3"
+  local out_var="$4"
+  local label="${5:-log directory}"
+
+  if [ -z "${raw}" ] || [[ "${raw}" == *$'\n'* ]] || [[ "${raw}" != /* ]] || [[ "${raw}" == *".."* ]] || [[ "${raw}" == *"/./"* ]] || [[ "${raw}" == *"/." ]]; then
+    echo "ERROR: Refusing unsafe ${label}: '${raw}'" >&2
+    return 1
+  fi
+
+  local norm="${raw}"
+  while [[ "${norm}" == *"//"* ]]; do
+    norm="${norm//\/\//\/}"
+  done
+  while [[ "${norm}" == */ && "${norm}" != "/" ]]; do
+    norm="${norm%/}"
+  done
+
+  local canon_tmp canon_lab canon_upstream=""
+  canon_tmp="$(cd -P /tmp && pwd)"
+  canon_lab="$(cd -P "${lab_root}" && pwd)"
+  if [ -d "${upstream_root}" ]; then
+    canon_upstream="$(cd -P "${upstream_root}" && pwd)"
+  fi
+
+  case "${norm}" in
+    ""|"/"|"/tmp"|"${canon_tmp}"|"/var"|"/var/tmp"|"/etc"|"/usr"|"/bin"|"/sbin"|"/root"|"/proc"|"/sys"|"/dev")
+      echo "ERROR: Refusing unsafe system root as ${label}: '${raw}'" >&2
+      return 1
+      ;;
+  esac
+  if [ -n "${HOME:-}" ] && [ "${norm}" = "${HOME}" ]; then
+    echo "ERROR: Refusing HOME as ${label}: '${raw}'" >&2
+    return 1
+  fi
+  if [ "${norm}" = "${lab_root}" ] || [[ "${norm}" == "${lab_root}/"* ]] || [ "${norm}" = "${canon_lab}" ] || [[ "${norm}" == "${canon_lab}/"* ]]; then
+    echo "ERROR: ${label} must be outside lab repository root: '${raw}'" >&2
+    return 1
+  fi
+  if [ -n "${upstream_root}" ] && { [ "${norm}" = "${upstream_root}" ] || [[ "${norm}" == "${upstream_root}/"* ]]; }; then
+    echo "ERROR: ${label} must be outside upstream repository root: '${raw}'" >&2
+    return 1
+  fi
+  if [ -n "${canon_upstream}" ] && { [ "${norm}" = "${canon_upstream}" ] || [[ "${norm}" == "${canon_upstream}/"* ]]; }; then
+    echo "ERROR: ${label} must be outside upstream repository root: '${raw}'" >&2
+    return 1
+  fi
+
+  local walk_base="/" walk_tail="${norm#/}"
+  if [[ "${norm}" == /tmp/* ]]; then
+    walk_base="${canon_tmp}"
+    walk_tail="${norm#/tmp/}"
+  fi
+
+  local -a segments=()
+  IFS='/' read -r -a segments <<< "${walk_tail}"
+  local cur="${walk_base%/}"
+  local seg
+  for seg in "${segments[@]}"; do
+    if [ -z "${seg}" ] || [ "${seg}" = "." ] || [ "${seg}" = ".." ]; then
+      echo "ERROR: Refusing unsafe ${label}: '${raw}'" >&2
+      return 1
+    fi
+    cur="${cur}/${seg}"
+    if [ -L "${cur}" ]; then
+      echo "ERROR: Refusing symlink segment '${cur}' in ${label}: '${raw}'" >&2
+      return 1
+    fi
+  done
+
+  local resolved="${cur}"
+  local probe="${resolved}"
+  while [ "${probe}" != "/" ] && [ ! -e "${probe}" ]; do
+    probe="${probe%/*}"
+    [ -n "${probe}" ] || probe="/"
+  done
+  if [ "${probe}" != "/" ] && [ -L "${probe}" ]; then
+    echo "ERROR: Refusing symlink ancestor '${probe}' in ${label}: '${raw}'" >&2
+    return 1
+  fi
+  local dir_to_resolve="${probe}"
+  if [ ! -d "${dir_to_resolve}" ]; then
+    echo "ERROR: Refusing non-directory ancestor '${dir_to_resolve}' in ${label}: '${raw}'" >&2
+    return 1
+  fi
+
+  local canon_existing suffix canon_resolved
+  canon_existing="$(cd -P "${dir_to_resolve}" && pwd)"
+  suffix="${resolved#"${dir_to_resolve}"}"
+  canon_resolved="${canon_existing%/}${suffix}"
+
+  if [ "${canon_resolved}" = "${canon_lab}" ] || [[ "${canon_resolved}" == "${canon_lab}/"* ]]; then
+    echo "ERROR: Resolved ${label} enters lab repository root: '${canon_resolved}'" >&2
+    return 1
+  fi
+  if [ -n "${canon_upstream}" ] && { [ "${canon_resolved}" = "${canon_upstream}" ] || [[ "${canon_resolved}" == "${canon_upstream}/"* ]]; }; then
+    echo "ERROR: Resolved ${label} enters upstream repository root: '${canon_resolved}'" >&2
+    return 1
+  fi
+  case "${canon_resolved}" in
+    ""|"/"|"/tmp"|"${canon_tmp}"|"/var/tmp")
+      echo "ERROR: Refusing unsafe resolved ${label}: '${canon_resolved}'" >&2
+      return 1
+      ;;
+  esac
+
+  printf -v "${out_var}" '%s' "${canon_resolved}"
+}
