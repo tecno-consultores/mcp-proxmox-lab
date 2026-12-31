@@ -247,7 +247,7 @@ async function runScenario01Virgin() {
     },
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'mcp-proxmox-lab-virgin', version: '1.1.0' });
+  const client = new Client({ name: 'mcp-proxmox-lab-virgin', version: '1.2.0' });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {

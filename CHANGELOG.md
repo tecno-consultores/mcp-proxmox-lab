@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
 ### Added
 - **Automated Self-Test Suite, Lint Targets & MIT `LICENSE` (`L1-19`):** Added `tests/lab-selftest.mjs` (path guards, CLI/Rule-Zero/SEC-01 fail-closed traps, Dual-UX byte budgets, `chaos-proxy` disconnect/mid-stream edge cases), `Makefile` `lint`/`test`/`scenario` targets (Rule Zero non-root pinned Docker), and `LICENSE`.
 
