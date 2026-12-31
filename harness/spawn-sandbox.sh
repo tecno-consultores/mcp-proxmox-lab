@@ -5,10 +5,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAB_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-LAB_NAME="$(basename "${LAB_ROOT}")"
+LAB_NAME="mcp-proxmox-lab"
 SCENARIOS_ROOT="${LAB_ROOT}/scenarios"
 DEST="/tmp/${LAB_NAME}-sandbox"
 SELECTED_SCENARIO=""
+SELECTED_SCENARIO_SET=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -20,6 +21,7 @@ while [ "$#" -gt 0 ]; do
     --scenario)
       [ "$#" -ge 2 ] || { echo "ERROR: --scenario requires a scenario directory name" >&2; exit 2; }
       SELECTED_SCENARIO="$2"
+      SELECTED_SCENARIO_SET=1
       shift 2
       ;;
     -h|--help)
@@ -38,7 +40,7 @@ done
 source "${SCRIPT_DIR}/_sandbox-path-guard.sh"
 
 NORM_DEST=""
-resolve_and_validate_sandbox_dest "${DEST}" "${LAB_ROOT}" NORM_DEST "sandbox destination" || exit 1
+resolve_and_validate_sandbox_dest "${DEST}" "${LAB_ROOT}" NORM_DEST "sandbox destination" || exit 2
 (umask 077 && mkdir -p -- "${NORM_DEST}")
 chmod 0700 -- "${NORM_DEST}"
 
@@ -66,7 +68,7 @@ spawn_one() {
   cp -a "${src}/." "${dst}/"
 }
 
-if [ -n "${SELECTED_SCENARIO}" ]; then
+if [ "${SELECTED_SCENARIO_SET}" -eq 1 ]; then
   spawn_one "${SELECTED_SCENARIO}"
   echo "Spawned scenario '${SELECTED_SCENARIO}' into ${NORM_DEST}"
 else

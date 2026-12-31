@@ -20,6 +20,7 @@ const GUARD_SH = path.join(LAB_ROOT, 'harness', '_sandbox-path-guard.sh');
 const VERIFY_MJS = path.join(LAB_ROOT, 'harness', 'verify-lab.mjs');
 
 const ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?=>]*[ -/]*[@-~]|[@-Z\\-_])/;
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
 
 function runBash(args, envOverrides = {}) {
   return spawnSync('bash', args, {
@@ -27,6 +28,18 @@ function runBash(args, envOverrides = {}) {
     encoding: 'utf8',
     env: { ...process.env, ...envOverrides },
   });
+}
+
+function runBashRaw(args, env) {
+  return spawnSync('bash', args, {
+    cwd: LAB_ROOT,
+    env,
+  });
+}
+
+function decodeStrictUtf8(buf, label) {
+  assert.ok(Buffer.isBuffer(buf), `${label}: expected raw Buffer`);
+  return STRICT_UTF8.decode(buf);
 }
 
 function testPathGuards() {
@@ -73,8 +86,20 @@ function testPathGuards() {
       assert.notEqual(res.status, 0, `Expected --log-dir guard to reject '${candidate}'`);
     }
 
-    // 3. Sandbox path guard rejects symlinks, /tmp, /, repo root, and accepts /tmp/<subpath>
-    for (const badSbx of ['', './sbx', '/tmp', '/', LAB_ROOT, symDir, `${tmpBase}/../sbx`]) {
+    // 3. Sandbox path guard rejects symlinks, regular files, <file>/sub, /tmp, /, repo root, and accepts /tmp/<subpath>
+    const regularFile = path.join(tmpBase, 'plain.txt');
+    fs.writeFileSync(regularFile, 'keep-me');
+    for (const badSbx of [
+      '',
+      './sbx',
+      '/tmp',
+      '/',
+      LAB_ROOT,
+      symDir,
+      `${tmpBase}/../sbx`,
+      regularFile,
+      `${regularFile}/sub`,
+    ]) {
       const res = runBash([
         '-c',
         `source "${GUARD_SH}" && OUT="" && resolve_and_validate_sandbox_dest "$1" "${LAB_ROOT}" OUT "sandbox"`,
@@ -83,6 +108,11 @@ function testPathGuards() {
       ]);
       assert.notEqual(res.status, 0, `Expected sandbox guard to reject '${badSbx}'`);
     }
+    // spawn-sandbox.sh and clean-sandbox.sh exit 2 on invalid --dest and never delete regular files
+    assert.equal(runBash([SPAWN_SANDBOX, '--dest', regularFile]).status, 2);
+    assert.equal(runBash([CLEAN_SANDBOX, '--dest', regularFile]).status, 2);
+    assert.equal(fs.existsSync(regularFile), true, 'clean-sandbox.sh must never delete a regular file');
+
     const okSbx = runBash([
       '-c',
       `source "${GUARD_SH}" && OUT="" && resolve_and_validate_sandbox_dest "${path.join(tmpBase, 'ok-sbx')}" "${LAB_ROOT}" OUT "sandbox" && printf '%s' "$OUT"`,
@@ -138,6 +168,65 @@ function testRunLabCliAndRuleZeroGuards() {
       assert.equal(resNorm.status, 2, `Expected RC=2 in normal mode for --log-dir '${badLog}'`);
     }
 
+    // 3b. L3-02 & L3-08: Unwritable valid --log-dir emits valid JSON + 0 stray stderr; clean rejects --log-dir inside sandbox
+    const unwritable = runBash([RUN_LAB, '--json', '--log-dir', '/nonexistent-top-level-logdir', 'all'], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: fakeUpstream,
+    });
+    assert.equal(unwritable.status, 1, `Expected RC=1 on unwritable --log-dir, got ${unwritable.status}`);
+    assert.equal(unwritable.stderr, '', 'Unwritable --log-dir in --json mode must emit 0 stray stderr');
+    assert.equal(JSON.parse(unwritable.stdout).ok, false);
+    assert.equal(JSON.parse(unwritable.stdout).exit_code, 1);
+
+    const cleanNestedLog = runBash([RUN_LAB, '--json', '--log-dir', path.join(sandboxPath, 'nested-logs'), 'clean'], {
+      SANDBOX_DIR: sandboxPath,
+    });
+    assert.equal(cleanNestedLog.status, 2);
+    assert.equal(cleanNestedLog.stderr, '');
+    assert.equal(JSON.parse(cleanNestedLog.stdout).exit_code, 2);
+
+    // 3c. L3-03: Empty --scenario "" and invalid sandbox args fail closed with exit 2
+    assert.equal(runBash([SPAWN_SANDBOX, '--dest', sandboxPath, '--scenario', '']).status, 2);
+    for (const badSandboxArgs of [
+      ['sandbox', '--scenario', ''],
+      ['sandbox', '--dest', path.join(tmpBase, 'hijack')],
+      ['sandbox', '--help'],
+      ['scenario', ''],
+    ]) {
+      const r = runBash([RUN_LAB, '--json', ...badSandboxArgs], {
+        SANDBOX_DIR: sandboxPath,
+        LAB_UPSTREAM_DIR: fakeUpstream,
+      });
+      assert.equal(r.status, 2, `Expected RC=2 for ${JSON.stringify(badSandboxArgs)}, got ${r.status}`);
+      assert.equal(r.stderr, '');
+      assert.equal(JSON.parse(r.stdout).exit_code, 2);
+    }
+
+    // 3d. L3-10: Docker-free end-to-end --json sandbox & clean PASS (<=2048B, 0 ANSI, 0 stderr) + PREFLIGHT fail
+    const jsonSandbox = runBash([RUN_LAB, '--json', 'sandbox'], { SANDBOX_DIR: sandboxPath });
+    assert.equal(jsonSandbox.status, 0, jsonSandbox.stderr);
+    assert.equal(jsonSandbox.stderr, '');
+    assert.equal(ANSI_RE.test(jsonSandbox.stdout), false);
+    assert.ok(Buffer.byteLength(jsonSandbox.stdout, 'utf8') <= 2048);
+    assert.equal(JSON.parse(jsonSandbox.stdout).ok, true);
+
+    const jsonClean = runBash([RUN_LAB, '--json', 'clean'], { SANDBOX_DIR: sandboxPath });
+    assert.equal(jsonClean.status, 0, jsonClean.stderr);
+    assert.equal(jsonClean.stderr, '');
+    assert.equal(ANSI_RE.test(jsonClean.stdout), false);
+    assert.ok(Buffer.byteLength(jsonClean.stdout, 'utf8') <= 2048);
+    assert.equal(JSON.parse(jsonClean.stdout).ok, true);
+    assert.equal(fs.existsSync(sandboxPath), false);
+
+    const emptyUpstream = path.join(tmpBase, 'empty-upstream');
+    fs.mkdirSync(emptyUpstream, { recursive: true });
+    const preflightFail = runBash([RUN_LAB, '--json', 'all'], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: emptyUpstream,
+    });
+    assert.equal(preflightFail.status, 1);
+    assert.match(JSON.parse(preflightFail.stdout).tail, /PREFLIGHT/);
+
     // 4. Rule Zero gates: UID=0, concurrency != 1, unpinned image -> exit 2
     const uid0 = runBash([RUN_LAB, '--json', 'all'], {
       SANDBOX_DIR: sandboxPath,
@@ -187,25 +276,45 @@ function testRunLabCliAndRuleZeroGuards() {
     assert.match(JSON.parse(danglingEnv.stdout).tail, /SEC-01/);
     fs.rmSync(symEnv);
 
-    // 6. Dual-UX <=8KB FAIL JSON budget + 0 ANSI + valid UTF-8 JSON under 200KB noisy ANSI/OSC/UTF-8 payload
-    const budgetCheck = runBash([
-      '-c',
-      `
-        set -euo pipefail
-        LAB_NAME="mcp-proxmox-lab"
-        SECONDS=1
-        eval "$(sed -n '/^json_escape()/,/^assert_rule_zero()/{ /^assert_rule_zero()/d; p; }' "${RUN_LAB}")"
-        noisy="$(node -e 'process.stdout.write(("\\x1b[?25l\\x1b]0;title\\x07\\x1b[31mFAIL\\x1b[0m áéíóú \\x01\\x02 " + "X".repeat(180) + "\\n").repeat(1000))')"
-        cleaned="$(printf '%s' "$noisy" | strip_ansi)"
-        emit_fail_json 1 "all" "/tmp/fake.log" "$cleaned"
-      `,
-    ]);
-    assert.equal(budgetCheck.status, 0, `emit_fail_json stress check failed: ${budgetCheck.stderr}`);
-    assert.equal(ANSI_RE.test(budgetCheck.stdout), false, 'FAIL JSON must contain 0 ANSI escapes');
-    assert.ok(Buffer.byteLength(budgetCheck.stdout, 'utf8') <= 8192, 'FAIL JSON exceeded 8192 byte budget');
-    const parsedFail = JSON.parse(budgetCheck.stdout);
-    assert.equal(parsedFail.ok, false);
-    assert.equal(parsedFail.exit_code, 1);
+    // 6. L3-01: Strict RFC 3629 UTF-8 validity & O(1) performance under BOTH POSIX/C and C.UTF-8 locales
+    for (const localeEnv of [
+      { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/tmp', LC_ALL: 'C' },
+      { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/tmp', LC_ALL: 'C.UTF-8' },
+    ]) {
+      const t0 = Date.now();
+      const utf8Check = runBashRaw(
+        [
+          '-c',
+          `
+            set -euo pipefail
+            LAB_NAME="mcp-proxmox-lab"
+            SECONDS=1
+            eval "$(sed -n '/^json_escape()/,/^assert_rule_zero()/{ /^assert_rule_zero()/d; p; }' "${RUN_LAB}")"
+            head_cut="$(truncate_head_bytes "áéíóú🚀" 5)"
+            test "$head_cut" = "áé"
+            noisy_mb="$(node -e 'process.stdout.write("\\x1b[?25l\\x1b]0;t\\x07\\x1b[31m" + "á".repeat(2000) + "🚀".repeat(500) + "X")')"
+            cleaned="$(printf '%s' "$noisy_mb" | strip_ansi)"
+            emit_fail_json 1 "all" "/tmp/fake.log" "$cleaned"
+            emit_pass_json "all" "$cleaned" "/tmp/fake.log"
+            emit_error_json 2 "cli" "$cleaned"
+          `,
+        ],
+        localeEnv
+      );
+      const elapsedMs = Date.now() - t0;
+      assert.equal(utf8Check.status, 0, `UTF-8 check failed under ${localeEnv.LC_ALL}: ${String(utf8Check.stderr)}`);
+      assert.ok(elapsedMs < 1500, `UTF-8 truncation too slow under ${localeEnv.LC_ALL}: ${elapsedMs}ms`);
+      const decoded = decodeStrictUtf8(utf8Check.stdout, `utf8Check(${localeEnv.LC_ALL})`);
+      assert.equal(ANSI_RE.test(decoded), false, 'Emitted JSON must contain 0 ANSI escapes');
+      const lines = decoded.trim().split('\n');
+      assert.equal(lines.length, 3);
+      assert.ok(Buffer.byteLength(`${lines[0]}\n`, 'utf8') <= 8192, 'FAIL JSON exceeded 8192B');
+      assert.ok(Buffer.byteLength(`${lines[1]}\n`, 'utf8') <= 2048, 'PASS JSON exceeded 2048B');
+      assert.ok(Buffer.byteLength(`${lines[2]}\n`, 'utf8') <= 2048, 'ERROR JSON exceeded 2048B');
+      assert.equal(JSON.parse(lines[0]).exit_code, 1);
+      assert.equal(JSON.parse(lines[1]).ok, true);
+      assert.equal(JSON.parse(lines[2]).exit_code, 2);
+    }
 
     // 7. Spawn & clean sandbox + 0700 mode + unknown scenario exit 2
     const spawnOk = runBash([SPAWN_SANDBOX, '--dest', sandboxPath]);
@@ -232,7 +341,24 @@ function testRunLabCliAndRuleZeroGuards() {
 
 async function testChaosProxyEdgeCases() {
   let dropMidStream = false;
-  const upstream = http.createServer((_req, res) => {
+  let slowMode = false;
+  let upstreamAborted = false;
+  const upstream = http.createServer((req, res) => {
+    if (slowMode) {
+      const slowTimer = setTimeout(() => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"slow":true}');
+        }
+      }, 2000);
+      req.once('close', () => {
+        clearTimeout(slowTimer);
+        if (!res.writableEnded) {
+          upstreamAborted = true;
+        }
+      });
+      return;
+    }
     if (dropMidStream) {
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.write('partial-chunk');
@@ -249,13 +375,29 @@ async function testChaosProxyEdgeCases() {
   try {
     // 1. Aborting a delayed request cancels timer cleanly without throwing or incrementing injectedFaults
     await new Promise((resolve) => {
-      const req = http.request({ host: '127.0.0.1', port: proxy.port, path: '/slow', method: 'GET' });
+      const req = http.request({ host: '127.0.0.1', port: proxy.port, path: '/slow', method: 'GET', agent: false });
       req.on('error', () => resolve());
       req.end();
       setTimeout(() => req.destroy(), 25);
     });
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(proxy.getStats().injectedFaults, 0);
+
+    // 1b. L3-06: Client disconnect after req.complete=true aborts in-flight upstream proxyReq promptly
+    proxy.setRule(null);
+    slowMode = true;
+    await new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port: proxy.port, path: '/slow-upstream', method: 'GET', agent: false });
+      req.on('error', () => resolve());
+      req.end();
+      setTimeout(() => {
+        req.destroy();
+        resolve();
+      }, 40);
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(upstreamAborted, true, 'Client disconnect after req.complete must abort upstream proxyReq');
+    slowMode = false;
 
     // 2. Mid-stream upstream error after headers sent must NOT hang or crash proxy with ERR_HTTP_HEADERS_SENT
     proxy.setRule(null);

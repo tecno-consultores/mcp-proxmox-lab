@@ -68,6 +68,11 @@ export async function startSocketlessChaosProxy(targetHost, targetPort, initialR
           proxyReq.destroy();
         }
       });
+      res.once('close', () => {
+        if (!res.writableEnded && !proxyReq.destroyed) {
+          proxyReq.destroy();
+        }
+      });
       proxyReq.on('error', () => {
         if (res.destroyed || res.writableEnded) {
           return;

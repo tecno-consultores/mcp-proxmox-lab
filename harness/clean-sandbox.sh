@@ -5,7 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAB_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-LAB_NAME="$(basename "${LAB_ROOT}")"
+LAB_NAME="mcp-proxmox-lab"
 DEST="/tmp/${LAB_NAME}-sandbox"
 
 while [ "$#" -gt 0 ]; do
@@ -31,7 +31,7 @@ done
 source "${SCRIPT_DIR}/_sandbox-path-guard.sh"
 
 NORM_DEST=""
-resolve_and_validate_sandbox_dest "${DEST}" "${LAB_ROOT}" NORM_DEST "clean destination" || exit 1
+resolve_and_validate_sandbox_dest "${DEST}" "${LAB_ROOT}" NORM_DEST "clean destination" || exit 2
 
 if [ -e "${NORM_DEST}" ]; then
   rm -rf -- "${NORM_DEST}"

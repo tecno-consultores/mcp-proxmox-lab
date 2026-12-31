@@ -141,7 +141,7 @@ function generateSelfSignedCert(outDir, prefix, { isCa = false } = {}) {
 
 function rawHttpRequest(port, reqPath, method, headers, body = '') {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, headers, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () =>
@@ -151,6 +151,15 @@ function rawHttpRequest(port, reqPath, method, headers, body = '') {
     req.on('error', reject);
     if (body) req.write(body);
     req.end();
+  });
+}
+
+function closeHttpServer(server) {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
   });
 }
 
@@ -392,7 +401,7 @@ async function runScenario02NominalTlsPin() {
     if (pveClient) await pveClient.close();
     if (pbsClient) await pbsClient.close();
     if (semClient) await semClient.close();
-    await new Promise((r) => srv.close(r));
+    await closeHttpServer(srv);
   }
 
   return verified;
@@ -444,7 +453,7 @@ async function runScenario03DegradedTlsSsrfHttp() {
     verified.add('tls_pin_mismatch_rejected_fail_closed');
   } finally {
     await client.close();
-    await new Promise((r) => srv.close(r));
+    await closeHttpServer(srv);
   }
 
   // 2. SSRF IMDS/CGNAT/IPv4-mapped IPv6/IPv6 site-local/non-HTTPS/userinfo + malformed CIDR MUST reject
@@ -552,7 +561,7 @@ async function runScenario03DegradedTlsSsrfHttp() {
     assert.equal(res413.status, 413);
     verified.add('http_415_and_413_graceful_rejection');
   } finally {
-    await new Promise((r) => httpSrv.close(r));
+    await closeHttpServer(httpSrv);
   }
 
   return verified;
@@ -721,7 +730,7 @@ async function runScenario04OidcJwksRbac() {
     );
     verified.add('rbac_readonly_blocks_mutations');
   } finally {
-    await new Promise((r) => jwksSrv.close(r));
+    await closeHttpServer(jwksSrv);
   }
 
   return verified;
@@ -819,7 +828,7 @@ async function runScenario05SafeModeAndChaosProxy() {
   } finally {
     await chaosClient.close();
     await proxy.close();
-    await new Promise((r) => upstreamSrv.close(r));
+    await closeHttpServer(upstreamSrv);
   }
 
   // 2. 3-phase Safe Mode v2 + PlanStore v3 (REQ-107) clock, domain/principal isolation, 3-attempt lockout, unmasked expiry

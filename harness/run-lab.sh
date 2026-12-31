@@ -72,31 +72,87 @@ strip_ansi() {
 }
 
 byte_len() {
-  LC_ALL=C printf '%s' "$1" | wc -c | tr -d '[:space:]'
+  local LC_ALL=C
+  printf '%d' "${#1}"
 }
 
-# Pure-Bash UTF-8-boundary-safe head truncation (zero | head -c SIGPIPE)
+# Pure-Bash O(1) RFC 3629 UTF-8-boundary-safe head truncation (locale-independent, 0 forks)
 truncate_head_bytes() {
+  local LC_ALL=C
   local s="$1" max_bytes="$2"
-  if [ "${#s}" -gt "${max_bytes}" ]; then
-    s="${s:0:${max_bytes}}"
+  local len="${#s}"
+  if [ "${len}" -le "${max_bytes}" ]; then
+    printf '%s' "${s}"
+    return 0
   fi
-  while [ "$(byte_len "${s}")" -gt "${max_bytes}" ] && [ "${#s}" -gt 0 ]; do
-    s="${s%?}"
+  s="${s:0:${max_bytes}}"
+  len="${#s}"
+  local idx=$((len - 1)) cont=0 bval expected=1
+  while [ "${idx}" -ge 0 ] && [ "${cont}" -lt 4 ]; do
+    printf -v bval '%d' "'${s:${idx}:1}"
+    bval=$((bval & 255))
+    if [ "${bval}" -lt 128 ]; then
+      if [ "${cont}" -gt 0 ]; then
+        s="${s:0:$((idx + 1))}"
+      fi
+      printf '%s' "${s}"
+      return 0
+    elif [ "${bval}" -lt 192 ]; then
+      cont=$((cont + 1))
+      idx=$((idx - 1))
+    else
+      if [ "${bval}" -lt 224 ]; then
+        expected=2
+      elif [ "${bval}" -lt 240 ]; then
+        expected=3
+      elif [ "${bval}" -lt 248 ]; then
+        expected=4
+      else
+        expected=5
+      fi
+      if [ $((cont + 1)) -lt "${expected}" ] || [ "${expected}" -gt 4 ]; then
+        s="${s:0:${idx}}"
+      fi
+      printf '%s' "${s}"
+      return 0
+    fi
+  done
+  s="${s:0:$((len - cont))}"
+  printf '%s' "${s}"
+}
+
+# Pure-Bash O(1) RFC 3629 UTF-8-boundary-safe tail truncation (locale-independent, 0 forks)
+truncate_tail_bytes() {
+  local LC_ALL=C
+  local s="$1" max_bytes="$2"
+  local len="${#s}"
+  if [ "${len}" -le "${max_bytes}" ]; then
+    printf '%s' "${s}"
+    return 0
+  fi
+  s="${s: -${max_bytes}}"
+  local dropped=0 bval
+  while [ "${#s}" -gt 0 ] && [ "${dropped}" -lt 4 ]; do
+    printf -v bval '%d' "'${s:0:1}"
+    bval=$((bval & 255))
+    if [ "${bval}" -ge 128 ] && [ "${bval}" -lt 192 ]; then
+      s="${s#?}"
+      dropped=$((dropped + 1))
+    else
+      break
+    fi
   done
   printf '%s' "${s}"
 }
 
-# Pure-Bash UTF-8-boundary-safe tail truncation (zero | tail -c SIGPIPE)
-truncate_tail_bytes() {
-  local s="$1" max_bytes="$2"
-  if [ "${#s}" -gt "${max_bytes}" ]; then
-    s="${s: -${max_bytes}}"
+abort_with_error() {
+  local rc="$1" cmd="$2" msg="$3"
+  if [ "${JSON_MODE}" -eq 1 ]; then
+    emit_error_json "${rc}" "${cmd}" "${msg}"
+  else
+    echo "ERROR: ${msg}" >&2
   fi
-  while [ "$(byte_len "${s}")" -gt "${max_bytes}" ] && [ "${#s}" -gt 0 ]; do
-    s="${s#?}"
-  done
-  printf '%s' "${s}"
+  exit "${rc}"
 }
 
 sanitize_one_line() {
@@ -342,10 +398,20 @@ dispatch() {
       ;;
     sandbox)
       resolve_sandbox || return $?
-      "${SCRIPT_DIR}/spawn-sandbox.sh" --dest "${SANDBOX_ABS}" "${CMD_ARGS[@]+"${CMD_ARGS[@]}"}"
+      if [ "${#CMD_ARGS[@]}" -eq 0 ]; then
+        "${SCRIPT_DIR}/spawn-sandbox.sh" --dest "${SANDBOX_ABS}"
+      elif [ "${#CMD_ARGS[@]}" -eq 2 ] && [ "${CMD_ARGS[0]}" = "--scenario" ] && [ -n "${CMD_ARGS[1]}" ]; then
+        "${SCRIPT_DIR}/spawn-sandbox.sh" --dest "${SANDBOX_ABS}" --scenario "${CMD_ARGS[1]}"
+      else
+        echo "ERROR: sandbox accepts either no arguments or '--scenario <non-empty-name>'" >&2
+        return 2
+      fi
       ;;
     scenario)
-      [ "${#CMD_ARGS[@]}" -eq 1 ] || { echo "ERROR: scenario requires exactly 1 scenario name" >&2; return 2; }
+      if [ "${#CMD_ARGS[@]}" -ne 1 ] || [ -z "${CMD_ARGS[0]}" ]; then
+        echo "ERROR: scenario requires exactly 1 non-empty scenario name" >&2
+        return 2
+      fi
       assert_rule_zero || return $?
       resolve_sandbox || return $?
       "${SCRIPT_DIR}/spawn-sandbox.sh" --dest "${SANDBOX_ABS}" --scenario "${CMD_ARGS[0]}" || return $?
@@ -381,13 +447,35 @@ if [ "${QUIET_MODE}" -eq 0 ]; then
 fi
 
 TEMP_LOG_DIR=""
+IO_ERR=""
 if [ "${LOG_DIR_SET}" -eq 1 ]; then
-  (umask 077 && mkdir -p -- "${VALIDATED_LOG_DIR}")
-  chmod 0700 -- "${VALIDATED_LOG_DIR}"
+  if [ "${CMD}" = "clean" ]; then
+    if [ "${JSON_MODE}" -eq 1 ]; then
+      SBX_GUARD_ERR=""
+      if ! SBX_GUARD_ERR="$(resolve_and_validate_sandbox_dest "${SANDBOX_DIR}" "${LAB_ROOT}" SANDBOX_ABS "sandbox destination" 2>&1 >/dev/null)"; then
+        emit_error_json 2 "${CMD}" "${SBX_GUARD_ERR:-Invalid sandbox path}"
+        exit 2
+      fi
+      resolve_and_validate_sandbox_dest "${SANDBOX_DIR}" "${LAB_ROOT}" SANDBOX_ABS "sandbox destination" 2>/dev/null
+    else
+      resolve_sandbox || exit 2
+    fi
+    if [ "${VALIDATED_LOG_DIR}" = "${SANDBOX_ABS}" ] || [[ "${VALIDATED_LOG_DIR}" == "${SANDBOX_ABS}/"* ]]; then
+      abort_with_error 2 "${CMD}" "--log-dir cannot be inside sandbox directory during clean ('${VALIDATED_LOG_DIR}')"
+    fi
+  fi
+  if ! IO_ERR="$( (umask 077 && mkdir -p -- "${VALIDATED_LOG_DIR}" && chmod 0700 -- "${VALIDATED_LOG_DIR}") 2>&1 )"; then
+    abort_with_error 1 "${CMD}" "Failed to prepare --log-dir '${VALIDATED_LOG_DIR}': ${IO_ERR}"
+  fi
   LOG_DIR="${VALIDATED_LOG_DIR}"
 elif [ "${CMD}" = "clean" ]; then
-  TEMP_LOG_DIR="$(mktemp -d "/tmp/${LAB_NAME}-clean.XXXXXX")"
-  chmod 0700 -- "${TEMP_LOG_DIR}"
+  if ! TEMP_LOG_DIR="$(mktemp -d "/tmp/${LAB_NAME}-clean.XXXXXX" 2>&1)"; then
+    abort_with_error 1 "${CMD}" "Failed to create temporary clean log directory: ${TEMP_LOG_DIR}"
+  fi
+  if ! IO_ERR="$(chmod 0700 -- "${TEMP_LOG_DIR}" 2>&1)"; then
+    rm -rf -- "${TEMP_LOG_DIR}" 2>/dev/null || true
+    abort_with_error 1 "${CMD}" "Failed to secure temporary clean log directory: ${IO_ERR}"
+  fi
   LOG_DIR="${TEMP_LOG_DIR}"
 else
   if [ "${JSON_MODE}" -eq 1 ]; then
@@ -400,13 +488,17 @@ else
   else
     resolve_sandbox || exit 2
   fi
-  (umask 077 && mkdir -p -- "${SANDBOX_ABS}/.logs")
-  chmod 0700 -- "${SANDBOX_ABS}" "${SANDBOX_ABS}/.logs"
+  if ! IO_ERR="$( (umask 077 && mkdir -p -- "${SANDBOX_ABS}/.logs" && chmod 0700 -- "${SANDBOX_ABS}" "${SANDBOX_ABS}/.logs") 2>&1 )"; then
+    abort_with_error 1 "${CMD}" "Failed to prepare sandbox log directory '${SANDBOX_ABS}/.logs': ${IO_ERR}"
+  fi
   LOG_DIR="${SANDBOX_ABS}/.logs"
 fi
 
 LOG_FILE="${LOG_DIR}/${CMD}-$(date -u +'%Y%m%dT%H%M%SZ')-$$.log"
-(umask 077 && : > "${LOG_FILE}")
+if ! IO_ERR="$( (umask 077 && : > "${LOG_FILE}") 2>&1 )"; then
+  [ -n "${TEMP_LOG_DIR}" ] && rm -rf -- "${TEMP_LOG_DIR}" 2>/dev/null || true
+  abort_with_error 1 "${CMD}" "Failed to create log file '${LOG_FILE}': ${IO_ERR}"
+fi
 set +e
 (
   set -euo pipefail
@@ -416,7 +508,10 @@ RUN_RC=$?
 set -e
 
 if [ "${RUN_RC}" -eq 0 ]; then
-  RAW_SUMMARY="$(grep -E 'LAB_SUMMARY:|Cleaned sandbox|Sandbox already clean|Spawned ' "${LOG_FILE}" | tail -n 1 | strip_ansi || true)"
+  RAW_SUMMARY=""
+  if [ -f "${LOG_FILE}" ]; then
+    RAW_SUMMARY="$(grep -E 'LAB_SUMMARY:|Cleaned sandbox|Sandbox already clean|Spawned ' "${LOG_FILE}" | tail -n 1 | strip_ansi || true)"
+  fi
   [ -n "${RAW_SUMMARY}" ] || RAW_SUMMARY="${CMD} completed successfully"
   if [ -n "${TEMP_LOG_DIR}" ]; then
     rm -rf -- "${TEMP_LOG_DIR}"
@@ -430,7 +525,13 @@ if [ "${RUN_RC}" -eq 0 ]; then
   exit 0
 fi
 
-RAW_TAIL="$(tail -n "${TAIL_LINES}" "${LOG_FILE}" | strip_ansi)"
+RAW_TAIL=""
+if [ -f "${LOG_FILE}" ]; then
+  RAW_TAIL="$(tail -n "${TAIL_LINES}" "${LOG_FILE}" | strip_ansi)"
+fi
+if [ -n "${TEMP_LOG_DIR}" ]; then
+  rm -rf -- "${TEMP_LOG_DIR}" 2>/dev/null || true
+fi
 if [ "${JSON_MODE}" -eq 1 ]; then
   emit_fail_json "${RUN_RC}" "${CMD}" "${LOG_FILE}" "${RAW_TAIL}"
 else

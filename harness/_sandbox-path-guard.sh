@@ -86,8 +86,8 @@ resolve_and_validate_sandbox_dest() {
   fi
   local dir_to_resolve="${probe}"
   if [ ! -d "${dir_to_resolve}" ]; then
-    dir_to_resolve="${dir_to_resolve%/*}"
-    [ -n "${dir_to_resolve}" ] || dir_to_resolve="/"
+    echo "ERROR: Refusing non-directory ancestor '${dir_to_resolve}' in ${label}: '${raw}'" >&2
+    return 1
   fi
 
   local canon_existing
