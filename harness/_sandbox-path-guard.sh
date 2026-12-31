@@ -244,3 +244,118 @@ resolve_and_validate_log_dir() {
 
   printf -v "${out_var}" '%s' "${canon_resolved}"
 }
+
+# Usage: resolve_and_validate_live_secret_file <raw_path> <lab_root> <out_var> <label> [allow_public_cert]
+# Enforces SEC-01/SEC-06 for opt-in live files: existing regular file, zero symlinks, outside lab repo,
+# and strict 0600|0400 permissions (or 0600|0400|0644|0444 when allow_public_cert=1 for public CA PEMs).
+resolve_and_validate_live_secret_file() {
+  local raw="$1"
+  local lab_root="$2"
+  local out_var="$3"
+  local label="${4:-live file}"
+  local allow_public_cert="${5:-0}"
+
+  if [ -z "${raw}" ] || [[ "${raw}" == *$'\n'* ]] || [[ "${raw}" == *".."* ]] || [[ "${raw}" == *"/./"* ]] || [[ "${raw}" == *"/." ]]; then
+    echo "ERROR [SEC-01]: Refusing unsafe ${label}: '${raw}'" >&2
+    return 1
+  fi
+
+  local abs_raw="${raw}"
+  if [[ "${abs_raw}" != /* ]]; then
+    local cwd_now
+    if ! cwd_now="$(pwd -P 2>/dev/null)" || [ -z "${cwd_now}" ]; then
+      echo "ERROR [SEC-01]: Cannot resolve current directory for ${label}" >&2
+      return 1
+    fi
+    while [[ "${abs_raw}" == ./* ]]; do
+      abs_raw="${abs_raw#./}"
+    done
+    abs_raw="${cwd_now%/}/${abs_raw}"
+  fi
+
+  local norm="${abs_raw}"
+  while [[ "${norm}" == *"//"* ]]; do
+    norm="${norm//\/\//\/}"
+  done
+  while [[ "${norm}" == */ && "${norm}" != "/" ]]; do
+    norm="${norm%/}"
+  done
+  if [ -z "${norm}" ] || [ "${norm}" = "/" ]; then
+    echo "ERROR [SEC-01]: Refusing unsafe ${label}: '${raw}'" >&2
+    return 1
+  fi
+
+  local canon_tmp canon_lab
+  if ! canon_tmp="$(cd -P /tmp 2>/dev/null && pwd)" || [ -z "${canon_tmp}" ]; then
+    echo "ERROR [SEC-01]: Cannot resolve /tmp for ${label}" >&2
+    return 1
+  fi
+  if ! canon_lab="$(cd -P "${lab_root}" 2>/dev/null && pwd)" || [ -z "${canon_lab}" ]; then
+    echo "ERROR [SEC-01]: Cannot resolve lab root '${lab_root}' for ${label}" >&2
+    return 1
+  fi
+
+  local walk_base="/" walk_tail="${norm#/}"
+  if [[ "${norm}" == /tmp/* ]]; then
+    walk_base="${canon_tmp}"
+    walk_tail="${norm#/tmp/}"
+  fi
+
+  local -a segments=()
+  IFS='/' read -r -a segments <<< "${walk_tail}"
+  local cur="${walk_base%/}"
+  local seg
+  for seg in "${segments[@]}"; do
+    if [ -z "${seg}" ] || [ "${seg}" = "." ] || [ "${seg}" = ".." ]; then
+      echo "ERROR [SEC-01]: Refusing unsafe ${label}: '${raw}'" >&2
+      return 1
+    fi
+    cur="${cur}/${seg}"
+    if [ -L "${cur}" ]; then
+      echo "ERROR [SEC-01]: Refusing symlink segment '${cur}' in ${label}: '${raw}'" >&2
+      return 1
+    fi
+  done
+
+  local resolved="${cur}"
+  if [ -L "${resolved}" ] || [ ! -f "${resolved}" ]; then
+    echo "ERROR [SEC-01]: ${label} must be an existing regular non-symlink file: '${raw}'" >&2
+    return 1
+  fi
+
+  local parent_dir base_name canon_parent canon_file
+  parent_dir="$(dirname -- "${resolved}")"
+  base_name="$(basename -- "${resolved}")"
+  if ! canon_parent="$(cd -P "${parent_dir}" 2>/dev/null && pwd)" || [ -z "${canon_parent}" ]; then
+    echo "ERROR [SEC-01]: Cannot traverse parent directory for ${label}: '${raw}'" >&2
+    return 1
+  fi
+  canon_file="${canon_parent%/}/${base_name}"
+
+  if [ "${canon_file}" = "${canon_lab}" ] || [[ "${canon_file}" == "${canon_lab}/"* ]]; then
+    echo "ERROR [SEC-01]: ${label} must live outside lab repository root '${canon_lab}': '${raw}'" >&2
+    return 1
+  fi
+
+  local mode
+  mode="$(stat -c '%a' "${canon_file}" 2>/dev/null || echo '777')"
+  if [ "${allow_public_cert}" = "1" ]; then
+    case "${mode}" in
+      600|400|644|444) ;;
+      *)
+        echo "ERROR [SEC-01]: ${label} '${raw}' has insecure mode ${mode} (expected 0600, 0400, 0644, or 0444)." >&2
+        return 1
+        ;;
+    esac
+  else
+    case "${mode}" in
+      600|400) ;;
+      *)
+        echo "ERROR [SEC-01]: ${label} '${raw}' has insecure mode ${mode} (expected 0600 or 0400)." >&2
+        return 1
+        ;;
+    esac
+  fi
+
+  printf -v "${out_var}" '%s' "${canon_file}"
+}

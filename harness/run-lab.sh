@@ -43,10 +43,24 @@ Global options (QA-AI-TOKEN-ECON-01):
 
 Commands:
   sandbox [--scenario <name>]   Copy immutable scenarios into disposable sandbox
-  scenario <name>               Run a single scenario in ephemeral non-root Docker (:ro upstream)
-  all                           Run all Ground-Truth scenarios sequentially
+  scenario <name>               Run a single scenario in ephemeral non-root Docker (:ro upstream, --network none)
+  all                           Run all Ground-Truth scenarios sequentially (--network none)
+  live --inventory <0600> [opts] Opt-in live suite against a real Proxmox server (RO by default)
   clean                         Safely purge disposable sandbox
   help                          Show this help message
+
+Live options (opt-in; all/scenario stay strictly --network none):
+  --inventory <0600-path>       Required 0600/0400 Proxmox fleet inventory file (outside lab repo)
+  --env-file <0600-path>        Optional 0600/0400 env file with token secrets (mounted :ro, never in argv/env)
+  --ca-file <pem-path>          Optional private CA PEM certificate (mounted :ro)
+  --target <id>                 Optional target_id from inventory (defaults to first pve target)
+  --allowed-cidrs <csv>         Optional PROXMOX_ALLOWED_CIDRS allowlist
+  --allow-writes                Opt-in reversible mutation tests (requires --test-vmid <id>=100)
+  --test-vmid <int>             Disposable non-protected guest VMID >= 100 (requires --allow-writes)
+  --test-node <name>            Optional node assertion for --test-vmid (requires --allow-writes)
+  --test-kind <qemu|lxc>        Optional guest kind assertion for --test-vmid (requires --allow-writes)
+  --network-mode <bridge|host>  Docker network mode for live only (default: bridge)
+  --online-external             Allow external docs/NVD checks during live run (default: offline external)
 
 Exit codes: 0=PASS | 1=FAIL | 2=CLI/Rule-Zero error
 EOF
@@ -338,6 +352,206 @@ run_verifier() {
     node /lab/harness/verify-lab.mjs "$@"
 }
 
+run_live_command() {
+  local inv_raw="" env_raw="" ca_raw="" target_id="" allowed_cidrs=""
+  local allow_writes=0 test_vmid="" test_node="" test_kind=""
+  local network_mode="bridge" online_external=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --inventory)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --inventory requires a non-empty file path" >&2; return 2; }
+        inv_raw="$2"; shift 2 ;;
+      --env-file)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --env-file requires a non-empty file path" >&2; return 2; }
+        env_raw="$2"; shift 2 ;;
+      --ca-file)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --ca-file requires a non-empty file path" >&2; return 2; }
+        ca_raw="$2"; shift 2 ;;
+      --target)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --target requires a non-empty target ID" >&2; return 2; }
+        target_id="$2"; shift 2 ;;
+      --allowed-cidrs)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --allowed-cidrs requires a non-empty CSV value" >&2; return 2; }
+        allowed_cidrs="$2"; shift 2 ;;
+      --allow-writes)
+        allow_writes=1; shift ;;
+      --test-vmid)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --test-vmid requires an integer >= 100" >&2; return 2; }
+        test_vmid="$2"; shift 2 ;;
+      --test-node)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --test-node requires a node name" >&2; return 2; }
+        test_node="$2"; shift 2 ;;
+      --test-kind)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --test-kind requires 'qemu' or 'lxc'" >&2; return 2; }
+        test_kind="$2"; shift 2 ;;
+      --network-mode)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --network-mode requires 'bridge' or 'host'" >&2; return 2; }
+        network_mode="$2"; shift 2 ;;
+      --online-external)
+        online_external=1; shift ;;
+      *)
+        echo "ERROR: Unknown live option '$1'" >&2
+        return 2
+        ;;
+    esac
+  done
+
+  if [ -z "${inv_raw}" ]; then
+    echo "ERROR: live requires --inventory <0600-path>" >&2
+    return 2
+  fi
+  case "${network_mode}" in
+    bridge|host) ;;
+    *)
+      echo "ERROR: live --network-mode must be 'bridge' or 'host' (got '${network_mode}')" >&2
+      return 2
+      ;;
+  esac
+  if [ -n "${target_id}" ] && ! [[ "${target_id}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    echo "ERROR: live --target contains invalid characters: '${target_id}'" >&2
+    return 2
+  fi
+  if [ "${allow_writes}" -eq 1 ]; then
+    if [ -z "${test_vmid}" ]; then
+      echo "ERROR: live --allow-writes requires --test-vmid <int>=100 (disposable guest guard)" >&2
+      return 2
+    fi
+  else
+    if [ -n "${test_vmid}" ] || [ -n "${test_node}" ] || [ -n "${test_kind}" ]; then
+      echo "ERROR: live --test-vmid/--test-node/--test-kind require explicit --allow-writes opt-in" >&2
+      return 2
+    fi
+  fi
+  if [ -n "${test_vmid}" ]; then
+    if ! [[ "${test_vmid}" =~ ^[0-9]+$ ]] || [ "${test_vmid}" -lt 100 ] || [ "${test_vmid}" -gt 999999999 ]; then
+      echo "ERROR: live --test-vmid must be an integer between 100 and 999999999 (got '${test_vmid}')" >&2
+      return 2
+    fi
+  fi
+  if [ -n "${test_node}" ] && ! [[ "${test_node}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    echo "ERROR: live --test-node contains invalid characters: '${test_node}'" >&2
+    return 2
+  fi
+  if [ -n "${test_kind}" ] && [ "${test_kind}" != "qemu" ] && [ "${test_kind}" != "lxc" ]; then
+    echo "ERROR: live --test-kind must be 'qemu' or 'lxc' (got '${test_kind}')" >&2
+    return 2
+  fi
+
+  assert_rule_zero || return $?
+  resolve_sandbox || return $?
+
+  local inv_abs="" env_abs="" ca_abs=""
+  resolve_and_validate_live_secret_file "${inv_raw}" "${LAB_ROOT}" inv_abs "live --inventory" 0 || return 1
+  if [ -n "${env_raw}" ]; then
+    resolve_and_validate_live_secret_file "${env_raw}" "${LAB_ROOT}" env_abs "live --env-file" 0 || return 1
+  fi
+  if [ -n "${ca_raw}" ]; then
+    resolve_and_validate_live_secret_file "${ca_raw}" "${LAB_ROOT}" ca_abs "live --ca-file" 1 || return 1
+  fi
+
+  (umask 077 && mkdir -p -- "${SANDBOX_ABS}")
+  chmod 0700 -- "${SANDBOX_ABS}"
+
+  local -a env_masks=()
+  local envf
+  for envf in "${UPSTREAM_ABS}"/.env*; do
+    [ -e "${envf}" ] || continue
+    case "$(basename "${envf}")" in
+      *.example|*.sample|*.template) continue ;;
+    esac
+    env_masks+=(-v "/dev/null:/upstream/$(basename "${envf}"):ro")
+  done
+
+  local temp_host_env=""
+  local -a live_mounts=(-v "${inv_abs}:/run/live/inventory.yaml:ro")
+  local -a verifier_args=(--inventory /run/live/inventory.yaml)
+
+  if [ -n "${env_abs}" ]; then
+    live_mounts+=(-v "${env_abs}:/run/live/live.env:ro")
+    verifier_args+=(--env-file /run/live/live.env)
+  else
+    # Forward ONLY token_secret_env keys explicitly declared by the validated inventory from host env
+    # via an ephemeral 0600 file (never CLI argv or docker inspect Config.Env).
+    local -a declared_keys=()
+    local key_name
+    while IFS= read -r key_name; do
+      [ -n "${key_name}" ] && declared_keys+=("${key_name}")
+    done < <(grep -oE 'token_secret_env["'\'']?[[:space:]]*:[[:space:]]*["'\'']?[A-Z_][A-Z0-9_]*' "${inv_abs}" 2>/dev/null | sed -E 's/.*:[[:space:]]*["'\'']?//' | sort -u || true)
+    if [ "${#declared_keys[@]}" -gt 0 ]; then
+      temp_host_env="${SANDBOX_ABS}/.live-host-$$.env"
+      (umask 077 && : > "${temp_host_env}")
+      chmod 0600 -- "${temp_host_env}"
+      local wrote_any=0
+      for key_name in "${declared_keys[@]}"; do
+        local key_val="${!key_name:-}"
+        if [ -n "${key_val}" ] && [[ "${key_val}" != *$'\n'* ]]; then
+          printf '%s=%s\n' "${key_name}" "${key_val}" >> "${temp_host_env}"
+          wrote_any=1
+        fi
+      done
+      if [ "${wrote_any}" -eq 1 ]; then
+        live_mounts+=(-v "${temp_host_env}:/run/live/live.env:ro")
+        verifier_args+=(--env-file /run/live/live.env)
+      else
+        rm -f -- "${temp_host_env}"
+        temp_host_env=""
+      fi
+    fi
+  fi
+
+  if [ -n "${ca_abs}" ]; then
+    live_mounts+=(-v "${ca_abs}:/run/live/ca.pem:ro")
+    verifier_args+=(--ca-file /run/live/ca.pem)
+  fi
+  [ -n "${target_id}" ] && verifier_args+=(--target "${target_id}")
+  [ -n "${allowed_cidrs}" ] && verifier_args+=(--allowed-cidrs "${allowed_cidrs}")
+  if [ "${allow_writes}" -eq 1 ]; then
+    verifier_args+=(--allow-writes --test-vmid "${test_vmid}")
+    [ -n "${test_node}" ] && verifier_args+=(--test-node "${test_node}")
+    [ -n "${test_kind}" ] && verifier_args+=(--test-kind "${test_kind}")
+  fi
+  [ "${online_external}" -eq 1 ] && verifier_args+=(--online-external)
+
+  if [ -n "${temp_host_env}" ]; then
+    # shellcheck disable=SC2064
+    trap "rm -f -- '${temp_host_env}'" EXIT INT TERM
+  fi
+  local rc=0
+  set +e
+  docker run --rm --restart=no --init --network "${network_mode}" \
+    --read-only \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m \
+    --cpus="${QA_CPU_LIMIT:-2.0}" \
+    --memory="${QA_MEM_LIMIT:-2g}" \
+    --pids-limit="${QA_PIDS_LIMIT:-256}" \
+    --security-opt=no-new-privileges:true \
+    --cap-drop=ALL \
+    -u "${DOCKER_UID}:${DOCKER_GID}" \
+    -e HOME=/tmp \
+    -e NO_COLOR=1 \
+    -e TERM=dumb \
+    -e QA_MAX_CONCURRENT_CONTAINERS=1 \
+    -e LAB_UPSTREAM_DIR=/upstream \
+    -e LAB_SANDBOX_DIR=/sandbox \
+    -e LAB_ROOT_DIR=/lab \
+    -v "${UPSTREAM_ABS}:/upstream:ro" \
+    -v "${LAB_ROOT}:/lab:ro" \
+    -v "${SANDBOX_ABS}:/sandbox:rw" \
+    "${env_masks[@]+"${env_masks[@]}"}" \
+    "${live_mounts[@]}" \
+    -w /lab \
+    "${QA_NODE_IMAGE}" \
+    node /lab/harness/verify-live.mjs "${verifier_args[@]}"
+  rc=$?
+  set -e
+  if [ -n "${temp_host_env}" ]; then
+    rm -f -- "${temp_host_env}"
+    trap - EXIT INT TERM
+  fi
+  return "${rc}"
+}
+
 # Parse global options before or after command
 POSITIONAL=()
 while [ "$#" -gt 0 ]; do
@@ -381,7 +595,7 @@ CMD="${POSITIONAL[0]:-help}"
 CMD_ARGS=("${POSITIONAL[@]:1}")
 
 case "${CMD}" in
-  help|-h|--help|sandbox|scenario|all|clean) ;;
+  help|-h|--help|sandbox|scenario|all|live|clean) ;;
   *)
     if [ "${JSON_MODE}" -eq 1 ]; then
       emit_error_json 2 "cli" "Unknown command '${CMD}'."
@@ -441,6 +655,9 @@ dispatch() {
       "${SCRIPT_DIR}/spawn-sandbox.sh" --dest "${SANDBOX_ABS}" || return $?
       run_verifier --all
       ;;
+    live)
+      run_live_command "${CMD_ARGS[@]}"
+      ;;
     clean)
       [ "${#CMD_ARGS[@]}" -eq 0 ] || { echo "ERROR: clean accepts no extra arguments" >&2; return 2; }
       resolve_sandbox || return $?
@@ -451,7 +668,7 @@ dispatch() {
 
 if [ "${CMD}" = "help" ] || [ "${CMD}" = "-h" ] || [ "${CMD}" = "--help" ]; then
   if [ "${JSON_MODE}" -eq 1 ]; then
-    printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"help","exit_code":0,"commands":["sandbox","scenario","all","clean","help"]}\n' "${LAB_NAME}"
+    printf '{"schema_version":"1.0.0","tool":"%s","ok":true,"status":"PASS","command":"help","exit_code":0,"commands":["sandbox","scenario","all","live","clean","help"]}\n' "${LAB_NAME}"
     exit 0
   fi
   usage

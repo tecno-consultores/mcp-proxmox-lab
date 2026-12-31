@@ -18,6 +18,7 @@ const SPAWN_SANDBOX = path.join(LAB_ROOT, 'harness', 'spawn-sandbox.sh');
 const CLEAN_SANDBOX = path.join(LAB_ROOT, 'harness', 'clean-sandbox.sh');
 const GUARD_SH = path.join(LAB_ROOT, 'harness', '_sandbox-path-guard.sh');
 const VERIFY_MJS = path.join(LAB_ROOT, 'harness', 'verify-lab.mjs');
+const VERIFY_LIVE_MJS = path.join(LAB_ROOT, 'harness', 'verify-live.mjs');
 
 const ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?=>]*[ -/]*[@-~]|[@-Z\\-_])/;
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -392,6 +393,117 @@ function testRunLabCliAndRuleZeroGuards() {
       const vRes = spawnSync(process.execPath, [VERIFY_MJS, ...badArgs], { encoding: 'utf8' });
       assert.equal(vRes.status, 2, `Expected verify-lab.mjs RC=2 for args ${JSON.stringify(badArgs)}`);
     }
+
+    // 9. live command CLI, Rule Zero, and SEC-01 fail-closed guards
+    const validInv = path.join(tmpBase, 'live-inv.yaml');
+    const looseInv = path.join(tmpBase, 'loose-inv.yaml');
+    const symInv = path.join(tmpBase, 'sym-inv.yaml');
+    const looseEnvFile = path.join(tmpBase, 'loose-live.env');
+    const goodEnvFile = path.join(tmpBase, 'good-live.env');
+    const publicCa = path.join(tmpBase, 'ca.pem');
+    const worldWriteCa = path.join(tmpBase, 'bad-ca.pem');
+    fs.writeFileSync(validInv, 'targets: []\n', { mode: 0o600 });
+    fs.chmodSync(validInv, 0o600);
+    fs.writeFileSync(looseInv, 'targets: []\n', { mode: 0o644 });
+    fs.chmodSync(looseInv, 0o644);
+    fs.symlinkSync(validInv, symInv);
+    fs.writeFileSync(looseEnvFile, 'FAKE_TEST_ONLY_TOKEN=abc123\n', { mode: 0o644 });
+    fs.chmodSync(looseEnvFile, 0o644);
+    fs.writeFileSync(goodEnvFile, 'FAKE_TEST_ONLY_TOKEN=abc123\n', { mode: 0o600 });
+    fs.chmodSync(goodEnvFile, 0o600);
+    fs.writeFileSync(publicCa, '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n', { mode: 0o644 });
+    fs.chmodSync(publicCa, 0o644);
+    fs.writeFileSync(worldWriteCa, '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n', { mode: 0o666 });
+    fs.chmodSync(worldWriteCa, 0o666);
+
+    // 9a. Invalid live CLI combinations MUST exit 2 with bounded JSON & 0 stray stderr
+    for (const badLiveArgs of [
+      ['live'],
+      ['live', '--unknown-flag'],
+      ['live', '--inventory', ''],
+      ['live', '--inventory', validInv, '--allow-writes'],
+      ['live', '--inventory', validInv, '--test-vmid', '901'],
+      ['live', '--inventory', validInv, '--test-node', 'pve1'],
+      ['live', '--inventory', validInv, '--test-kind', 'qemu'],
+      ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', '99'],
+      ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', 'abc'],
+      ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', '901', '--test-kind', 'vm'],
+      ['live', '--inventory', validInv, '--network-mode', 'invalid'],
+      ['live', '--inventory', validInv, '--target', '../escape'],
+    ]) {
+      const r = runBash([RUN_LAB, '--json', ...badLiveArgs], {
+        SANDBOX_DIR: sandboxPath,
+        LAB_UPSTREAM_DIR: fakeUpstream,
+      });
+      assert.equal(r.status, 2, `Expected RC=2 for ${JSON.stringify(badLiveArgs)}, got ${r.status} (${r.stdout})`);
+      assert.equal(r.stderr, '', `Expected 0 stray stderr for ${JSON.stringify(badLiveArgs)}`);
+      assert.equal(ANSI_RE.test(r.stdout), false);
+      assert.equal(JSON.parse(r.stdout).exit_code, 2);
+    }
+
+    // 9b. Rule Zero gates also apply to live
+    const liveUid0 = runBash([RUN_LAB, '--json', 'live', '--inventory', validInv], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: fakeUpstream,
+      LAB_DOCKER_UID: '0',
+    });
+    assert.equal(liveUid0.status, 2);
+    assert.equal(JSON.parse(liveUid0.stdout).exit_code, 2);
+
+    const liveConc2 = runBash([RUN_LAB, '--json', 'live', '--inventory', validInv], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: fakeUpstream,
+      QA_MAX_CONCURRENT_CONTAINERS: '2',
+    });
+    assert.equal(liveConc2.status, 2);
+
+    // 9c. SEC-01 guards for --inventory, --env-file, --ca-file (missing, loose perms, symlink, inside LAB_ROOT)
+    for (const secFailArgs of [
+      ['live', '--inventory', path.join(tmpBase, 'missing.yaml')],
+      ['live', '--inventory', looseInv],
+      ['live', '--inventory', symInv],
+      ['live', '--inventory', path.join(LAB_ROOT, 'README.md')],
+      ['live', '--inventory', validInv, '--env-file', looseEnvFile],
+      ['live', '--inventory', validInv, '--env-file', symInv],
+      ['live', '--inventory', validInv, '--env-file', goodEnvFile, '--ca-file', worldWriteCa],
+      ['live', '--inventory', validInv, '--env-file', goodEnvFile, '--ca-file', symInv],
+    ]) {
+      const r = runBash([RUN_LAB, '--json', ...secFailArgs], {
+        SANDBOX_DIR: sandboxPath,
+        LAB_UPSTREAM_DIR: fakeUpstream,
+      });
+      assert.equal(r.status, 1, `Expected SEC-01 RC=1 for ${JSON.stringify(secFailArgs)}, got ${r.status}`);
+      assert.equal(r.stderr, '');
+      assert.match(JSON.parse(r.stdout).tail, /SEC-01/);
+    }
+
+    // 9d. Public CA PEM with 0644 is accepted by resolve_and_validate_live_secret_file(..., 1)
+    const okCaRes = runBash([
+      '-c',
+      `source "${GUARD_SH}" && OUT="" && resolve_and_validate_live_secret_file "$1" "${LAB_ROOT}" OUT "live --ca-file" 1 && printf '%s' "$OUT"`,
+      '--',
+      publicCa,
+    ]);
+    assert.equal(okCaRes.status, 0, okCaRes.stderr);
+    assert.equal(okCaRes.stdout, fs.realpathSync(publicCa));
+
+    // 9e. verify-live.mjs strictly rejects invalid CLI args with exit 2
+    for (const badLiveVerifierArgs of [
+      [],
+      ['--unknown'],
+      ['--inventory', validInv, '--allow-writes'],
+      ['--inventory', validInv, '--test-vmid', '901'],
+      ['--inventory', validInv, '--allow-writes', '--test-vmid', '50'],
+      ['--inventory', validInv, '--allow-writes', '--test-vmid', '901', '--test-kind', 'other'],
+    ]) {
+      const vRes = spawnSync(process.execPath, [VERIFY_LIVE_MJS, ...badLiveVerifierArgs], { encoding: 'utf8' });
+      assert.equal(vRes.status, 2, `Expected verify-live.mjs RC=2 for ${JSON.stringify(badLiveVerifierArgs)}, got ${vRes.status}`);
+    }
+
+    // 9f. help --json advertises 'live' command
+    const helpRes = runBash([RUN_LAB, '--json', 'help'], { SANDBOX_DIR: sandboxPath });
+    assert.equal(helpRes.status, 0);
+    assert.equal(JSON.parse(helpRes.stdout).commands.includes('live'), true);
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
