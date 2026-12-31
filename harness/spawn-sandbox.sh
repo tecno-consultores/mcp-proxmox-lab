@@ -33,12 +33,14 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# shellcheck source-path=SCRIPTDIR
 # shellcheck source=_sandbox-path-guard.sh
 source "${SCRIPT_DIR}/_sandbox-path-guard.sh"
 
 NORM_DEST=""
 resolve_and_validate_sandbox_dest "${DEST}" "${LAB_ROOT}" NORM_DEST "sandbox destination" || exit 1
-mkdir -p "${NORM_DEST}"
+(umask 077 && mkdir -p -- "${NORM_DEST}")
+chmod 0700 -- "${NORM_DEST}"
 
 validate_scenario_name() {
   local name="$1"
@@ -57,7 +59,7 @@ spawn_one() {
   validate_scenario_name "${name}"
   local src="${SCENARIOS_ROOT}/${name}"
   local dst="${NORM_DEST}/${name}"
-  [ -d "${src}" ] || { echo "ERROR: Scenario not found: '${name}'" >&2; exit 1; }
+  [ -d "${src}" ] || { echo "ERROR: Scenario not found: '${name}'" >&2; exit 2; }
   [ -f "${src}/expected-findings.json" ] || { echo "ERROR: Missing expected-findings.json in '${name}'" >&2; exit 1; }
   rm -rf -- "${dst}"
   mkdir -p "${dst}"

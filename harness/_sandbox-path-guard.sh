@@ -198,8 +198,16 @@ resolve_and_validate_log_dir() {
 
   local canon_existing suffix canon_resolved
   canon_existing="$(cd -P "${dir_to_resolve}" && pwd)"
-  suffix="${resolved#"${dir_to_resolve}"}"
-  canon_resolved="${canon_existing%/}${suffix}"
+  if [ "${dir_to_resolve}" = "/" ]; then
+    canon_resolved="${resolved}"
+  else
+    suffix="${resolved#"${dir_to_resolve}"}"
+    canon_resolved="${canon_existing%/}${suffix}"
+  fi
+  if [[ "${canon_resolved}" != /* ]]; then
+    echo "ERROR: Resolved ${label} is not absolute: '${canon_resolved}'" >&2
+    return 1
+  fi
 
   if [ "${canon_resolved}" = "${canon_lab}" ] || [[ "${canon_resolved}" == "${canon_lab}/"* ]]; then
     echo "ERROR: Resolved ${label} enters lab repository root: '${canon_resolved}'" >&2

@@ -2,7 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- **Automated Self-Test Suite, Lint Targets & MIT `LICENSE` (`L1-19`):** Added `tests/lab-selftest.mjs` (path guards, CLI/Rule-Zero/SEC-01 fail-closed traps, Dual-UX byte budgets, `chaos-proxy` disconnect/mid-stream edge cases), `Makefile` `lint`/`test`/`scenario` targets (Rule Zero non-root pinned Docker), and `LICENSE`.
+
 ### Fixed
+- **Path-Guard & Command-Allowlist Hardening (`L2-01`, `L2-02`, `L2-04`, `L2-12`):** Preserved leading `/` in `resolve_and_validate_log_dir` when deepest existing ancestor is `/`, enforced strict `CMD` allowlist before creating `LOG_DIR`/`LOG_FILE`, validated `--log-dir` unconditionally (rejecting empty `""`) with clean JSON stderr capture, and added `--` separators to `mkdir`/`chmod`.
+- **SIGPIPE-Free UTF-8 Truncation, Non-Root Guard & Atomic Permissions (`L2-03`, `L2-05`, `L2-08`, `L2-09`, `L2-11`, `L1-15`, `L1-22`):** Replaced `| head -c` / `| tail -c` with pure-Bash UTF-8-boundary-safe truncation (eliminating `rc=141` SIGPIPE), blocked `UID=0`/`GID=0` fail-closed, rejected dangling `.env*` symlinks/non-regular files, enforced atomic `0700` sandbox + `0600` log creation, removed dead Python branch/`__pycache__/`, surfaced `tsc` diagnostics on overlay compile failure, and validated `verify-lab.mjs` CLI flags strictly.
+- **Chaos Proxy & Scenario Depth Hardening (`L2-06`, `L2-07`, `L2-10`, `L2-14`, `L2-16`, `L1-20`):** Hardened `harness/chaos-proxy/server.mjs` against `ERR_HTTP_HEADERS_SENT` and timer/socket leaks; wired real `ProxmoxRestClient` through `chaos-proxy` in Scenario 05; added `rogueHit === false`, exact `ProxmoxSecurityError` codes, `0644` fileGuard, `fec0::1`/malformed CIDR, and HTTP `403 FORBIDDEN_ORIGIN` assertions in Scenario 03; replaced hardcoded Promptfoo cases with dynamic YAML parsing in Scenario 06; asserted zero `/status/start` on LXC Docker-paused flow in Scenario 07.
+- **Metadata & Architecture Parity (`L1-21`, `L2-15`):** Upgraded `.qa-11x.json` to v3 (`QA-11X v3.30`) and aligned `architecture/mcp-proxmox-lab.calm.json` and `llms.txt` with `@sinfallas/mcp-proxmox-rest` `v3.0.0`.
 - **Upstream Preflight & Zero-Footprint Sandbox Compile (`L1-01`):** Added preflight validation in `harness/run-lab.sh` and automatic `:ro`-safe sandbox compilation fallback (`/sandbox/.upstream-overlay`) in `harness/verify-lab.mjs` when `../mcp-proxmox-rest/dist/index.js` was removed by upstream cleanup.
 - **Dual-UX Byte Budgets & `--log-dir` Guard (`L1-02`, `L1-10`):** Replaced line-oriented `cut` truncation with true stream byte truncation and hard `<=2048B` PASS / `<=8192B` FAIL JSON budgets, extended CSI/OSC/control-char stripping, validated `--tail <N>`, and enforced strict outside-repo/no-symlink path containment for `--log-dir`.
 - **FINOS CALM 1.2 Controls (`L1-03`):** Added `enabled: true`, `nodes`, and `relationships` bindings to all 3 controls in `architecture/mcp-proxmox-lab.calm.json` to pass `validate_calm_architecture`.

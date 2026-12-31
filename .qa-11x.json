@@ -1,7 +1,9 @@
 {
-  "schema_version": "1.0",
-  "standard": "QA-11X v3.24",
+  "schemaVersion": 3,
+  "standard": "QA-11X v3.30",
   "tier": "enterprise",
+  "tierConfirmedByUser": true,
+  "ruleZeroEphemeralDocker": true,
   "role": "ground-truth-lab",
   "target_repo": "../mcp-proxmox-rest",
   "docker_only": true,

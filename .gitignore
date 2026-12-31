@@ -16,4 +16,3 @@ reports/
 *.11x-incoming
 .DS_Store
 node_modules/
-__pycache__/

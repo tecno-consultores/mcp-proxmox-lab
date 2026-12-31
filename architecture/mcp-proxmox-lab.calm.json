@@ -3,7 +3,7 @@
   "metadata": [
     {
       "qa-11x": {
-        "standard": "QA-11X v3.24",
+        "standard": "QA-11X v3.30",
         "version": "1.1.0",
         "project": "mcp-proxmox-lab",
         "tier": "enterprise",
@@ -13,7 +13,7 @@
   ],
   "unique-id": "mcp-proxmox-lab-architecture",
   "name": "mcp-proxmox-lab Ground-Truth Verification Architecture",
-  "description": "Zero-footprint offline Ground-Truth laboratory exercising @sinfallas/mcp-proxmox-rest (:ro) against 7 adversarial scenarios including TLS 1.3 pinning, OIDC JWKS, Safe Mode v2 PlanStore, socketless chaos proxy, Mode 1/2 AI red-team evals, and v2.2.0 curated LXC/VM guest provisioning.",
+  "description": "Zero-footprint offline Ground-Truth laboratory exercising @sinfallas/mcp-proxmox-rest v3.0.0 (:ro) against 7 adversarial scenarios including TLS 1.3 pinning (PVE/PBS/Semaphore), OIDC JWKS & ROLE_MAX_SCOPES, Safe Mode v2 + PlanStore v3, socketless chaos proxy, Mode 1/2 AI red-team evals, and curated LXC/VM guest provisioning.",
   "nodes": [
     {
       "unique-id": "lab-orchestrator",
@@ -30,7 +30,7 @@
       "unique-id": "ephemeral-verifier",
       "node-type": "service",
       "name": "Ephemeral Non-Root Node Verifier + Chaos Proxy",
-      "description": "Read-only non-root Node.js container running harness/verify-lab.mjs and socketless chaos-proxy (UID 10001, cap_drop ALL, network none).",
+      "description": "Read-only non-root Node.js container running harness/verify-lab.mjs and socketless chaos-proxy (non-root host UID:GID with fail-closed UID=0 block, cap_drop ALL, network none).",
       "interfaces": [
         {
           "unique-id": "verifier-exec"
@@ -47,7 +47,7 @@
       "unique-id": "upstream-mcp-proxmox",
       "node-type": "system",
       "name": "Sibling mcp-proxmox-rest Repository (:ro)",
-      "description": "Immutable read-only mount of ../mcp-proxmox-rest compiled dist/ and eval specs with .env* masked via /dev/null.",
+      "description": "Immutable read-only mount of ../mcp-proxmox-rest (prebuilt dist/ or :ro-safe sandbox overlay compilation of src/ into /sandbox/.upstream-overlay, plus eval specs) with .env* masked via /dev/null.",
       "interfaces": [
         {
           "unique-id": "posix-ro"

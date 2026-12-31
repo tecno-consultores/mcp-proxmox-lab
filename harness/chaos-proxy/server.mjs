@@ -7,11 +7,17 @@ export async function startSocketlessChaosProxy(targetHost, targetPort, initialR
   let activeRule = initialRule;
   let requests = 0;
   let injectedFaults = 0;
+  const pendingTimers = new Set();
 
   const server = http.createServer((req, res) => {
     requests += 1;
     const rule = activeRule;
+    let aborted = false;
+
     const execute = () => {
+      if (aborted || req.destroyed || res.destroyed || res.writableEnded) {
+        return;
+      }
       if (rule && rule.resetSocket) {
         injectedFaults += 1;
         req.socket.destroy();
@@ -20,11 +26,15 @@ export async function startSocketlessChaosProxy(targetHost, targetPort, initialR
       if (rule && typeof rule.status === 'number') {
         injectedFaults += 1;
         const payload = rule.body ?? JSON.stringify({ error: 'chaos_injected', status: rule.status });
-        res.writeHead(rule.status, {
-          'content-type': 'application/json',
-          'x-chaos-proxy': 'injected',
-        });
-        res.end(payload);
+        if (!res.headersSent) {
+          res.writeHead(rule.status, {
+            'content-type': 'application/json',
+            'x-chaos-proxy': 'injected',
+          });
+        }
+        if (!res.writableEnded) {
+          res.end(payload);
+        }
         return;
       }
       const proxyReq = http.request(
@@ -36,19 +46,56 @@ export async function startSocketlessChaosProxy(targetHost, targetPort, initialR
           headers: req.headers,
         },
         (proxyRes) => {
-          res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          if (res.destroyed || res.writableEnded) {
+            proxyRes.resume();
+            return;
+          }
+          if (!res.headersSent) {
+            res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          }
+          const abortClientOnTruncatedUpstream = () => {
+            if (!proxyRes.complete && !res.writableEnded && !res.destroyed) {
+              res.destroy();
+            }
+          };
+          proxyRes.once('aborted', abortClientOnTruncatedUpstream);
+          proxyRes.once('close', abortClientOnTruncatedUpstream);
           proxyRes.pipe(res);
         }
       );
+      req.once('close', () => {
+        if (!req.complete && !proxyReq.destroyed) {
+          proxyReq.destroy();
+        }
+      });
       proxyReq.on('error', () => {
-        res.writeHead(502, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'upstream_unreachable' }));
+        if (res.destroyed || res.writableEnded) {
+          return;
+        }
+        if (!res.headersSent) {
+          res.writeHead(502, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'upstream_unreachable' }));
+        } else {
+          res.destroy();
+        }
       });
       req.pipe(proxyReq);
     };
 
     if (rule && rule.delayMs && rule.delayMs > 0) {
-      setTimeout(execute, rule.delayMs);
+      const timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        execute();
+      }, rule.delayMs);
+      pendingTimers.add(timer);
+      const cancelTimer = () => {
+        aborted = true;
+        if (pendingTimers.delete(timer)) {
+          clearTimeout(timer);
+        }
+      };
+      req.once('close', cancelTimer);
+      res.once('close', cancelTimer);
     } else {
       execute();
     }
@@ -68,9 +115,17 @@ export async function startSocketlessChaosProxy(targetHost, targetPort, initialR
     setRule: (rule) => {
       activeRule = rule;
     },
-    close: () =>
-      new Promise((resolve) => {
+    close: () => {
+      for (const timer of pendingTimers) {
+        clearTimeout(timer);
+      }
+      pendingTimers.clear();
+      return new Promise((resolve) => {
         server.close(() => resolve());
-      }),
+        if (typeof server.closeAllConnections === 'function') {
+          server.closeAllConnections();
+        }
+      });
+    },
   };
 }
