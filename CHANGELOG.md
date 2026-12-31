@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
 ### Added
 - **Opt-In Live Proxmox Suite (`./harness/run-lab.sh live` + `harness/verify-live.mjs`):** Added an explicit opt-in live verification subcommand against real Proxmox VE/PBS servers while preserving strict `--network none` isolation for `all`, `scenario`, `lint`, `test`, and `test-live-selftest`.
   - **Read-Only Default (`21` checks, `0` server mutations):** Runs `doctor --live`, live negative TLS SHA-256 pin mismatch check, full MCP RO sweep over `startMcpRuntime` + `InMemoryTransport` (`29`-tool catalog, cluster health, storage/Ceph, workloads, network/firewall, HA, 360° diagnostics, `query_readonly` positive + denylist negative, backup coverage, snapshots/orphans, task logs, 30-directive CIS audit, offline CVE catalog, blast radius, local PVE `apidoc.js` docs grounding, `0600` SARIF 2.1.0 + `.sha256` + remediation bundle export, baseline `diff_config`, optional PBS datastores), `WRITES_DISABLED` lock proofs, and global `SEC-06` zero-secret-leak scanning.

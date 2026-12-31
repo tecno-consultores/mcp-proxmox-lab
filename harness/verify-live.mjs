@@ -530,7 +530,7 @@ async function runLiveSuite(opts) {
       deps: { env: liveEnv },
       stdioTransport: roServerTransport,
     });
-    const roClient = new Client({ name: 'mcp-proxmox-lab-live-ro', version: '1.0.0' });
+    const roClient = new Client({ name: 'mcp-proxmox-lab-live-ro', version: '1.3.0' });
     await roClient.connect(roClientTransport);
 
     try {
@@ -869,7 +869,7 @@ async function runLiveSuite(opts) {
           deps: { env: writeEnv },
           stdioTransport: rwServerTransport,
         });
-        const rwClient = new Client({ name: 'mcp-proxmox-lab-live-rw', version: '1.0.0' });
+        const rwClient = new Client({ name: 'mcp-proxmox-lab-live-rw', version: '1.3.0' });
         await rwClient.connect(rwClientTransport);
 
         try {
