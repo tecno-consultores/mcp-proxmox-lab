@@ -18,6 +18,8 @@ Independent Zero-Footprint laboratory for `@sinfallas/mcp-proxmox-rest` (`../mcp
 make lint && make test && make test-live-selftest
 
 # Opt-in live verification against a real Proxmox VE/PBS server (RO by default)
+# Auto-discovers $PROXMOX_INVENTORY_FILE or ~/.config/mcp-proxmox-rest/proxmox.yaml (and ~/.config/mcp-proxmox-rest/.env if present)
+./harness/run-lab.sh --json live
 ./harness/run-lab.sh --json live \
   --inventory /path/to/0600-inventory.yaml \
   --env-file /path/to/0600-live.env
@@ -33,7 +35,7 @@ make lint && make test && make test-live-selftest
 
 The `live` subcommand (`harness/verify-live.mjs`) validates real changes in `../mcp-proxmox-rest` (`:ro`) against a live Proxmox VE (and optional PBS) server inside an ephemeral non-root Docker container while keeping `all` and `scenario` 100% `--network none`:
 
-- **Security (`SEC-01`/`SEC-06`):** `--inventory` and `--env-file` must be existing regular non-symlink `0600`/`0400` files stored outside this repository, bind-mounted `:ro` at `/run/live/*` (zero secrets in CLI `argv` or `docker inspect`), with a global zero-secret-leak scanner across every CLI, MCP, and exported SARIF output.
+- **Security (`SEC-01`/`SEC-06`):** `--inventory` (auto-discovered from `$PROXMOX_INVENTORY_FILE` or `~/.config/mcp-proxmox-rest/proxmox.yaml` when omitted) and `--env-file` (auto-discovered from `~/.config/mcp-proxmox-rest/.env` if present) must be existing regular non-symlink `0600`/`0400` files stored outside this repository, bind-mounted `:ro` at `/run/live/*` (zero secrets in CLI `argv` or `docker inspect`), with a global zero-secret-leak scanner across every CLI, MCP, and exported SARIF output.
 - **Read-Only by default (`21` checks, `0` server mutations):** `doctor --live`, negative live TLS SHA-256 pin mismatch proof, all RO MCP tools (`29`-tool catalog, cluster health, storage/Ceph, workloads, network/firewall, HA, 360° diagnostics, `query_readonly` positive + denylist negative, backup coverage, snapshots/orphans, task logs, 30-directive CIS audit, offline CVE catalog, blast radius, local PVE `apidoc.js` docs grounding, `0600` SARIF 2.1.0 + `.sha256` + remediation bundle export, baseline `diff_config`, optional PBS datastores), and `WRITES_DISABLED` lock proofs.
 - **Reversible writes opt-in (`--allow-writes --test-vmid <id>`):** Fail-closed preflight refuses missing VMIDs or any guest carrying protected tags (`prod`, `critical`, `iac-managed`, etc.), then runs (1) `proxmox_manage_snapshot` `dry_run` -> `create` -> verify -> `delete` -> verify (cleanly skipping if guest storage lacks snapshot support), and (2) `proxmox_plan_remediation` -> wrong-code rejection -> `proxmox_apply_planned_change` on a disabled (`enable: 0`) guest firewall probe rule with forced post-verify rollback + independent live `GET` verification (`0` leftover state).
 

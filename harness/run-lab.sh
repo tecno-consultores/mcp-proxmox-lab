@@ -45,13 +45,13 @@ Commands:
   sandbox [--scenario <name>]   Copy immutable scenarios into disposable sandbox
   scenario <name>               Run a single scenario in ephemeral non-root Docker (:ro upstream, --network none)
   all                           Run all Ground-Truth scenarios sequentially (--network none)
-  live --inventory <0600> [opts] Opt-in live suite against a real Proxmox server (RO by default)
+  live [--inventory <0600>] [opts] Opt-in live suite against a real Proxmox server (RO by default)
   clean                         Safely purge disposable sandbox
   help                          Show this help message
 
 Live options (opt-in; all/scenario stay strictly --network none):
-  --inventory <0600-path>       Required 0600/0400 Proxmox fleet inventory file (outside lab repo)
-  --env-file <0600-path>        Optional 0600/0400 env file with token secrets (mounted :ro, never in argv/env)
+  --inventory <0600-path>       0600/0400 Proxmox inventory (defaults to \$PROXMOX_INVENTORY_FILE or ~/.config/mcp-proxmox-rest/proxmox.yaml)
+  --env-file <0600-path>        Optional 0600/0400 env file (defaults to ~/.config/mcp-proxmox-rest/.env if present; mounted :ro)
   --ca-file <pem-path>          Optional private CA PEM certificate (mounted :ro)
   --target <id>                 Optional target_id from inventory (defaults to first pve target)
   --allowed-cidrs <csv>         Optional PROXMOX_ALLOWED_CIDRS allowlist
@@ -397,9 +397,27 @@ run_live_command() {
     esac
   done
 
+  local default_cfg_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/mcp-proxmox-rest"
   if [ -z "${inv_raw}" ]; then
-    echo "ERROR: live requires --inventory <0600-path>" >&2
+    if [ -n "${PROXMOX_INVENTORY_FILE:-}" ]; then
+      inv_raw="${PROXMOX_INVENTORY_FILE}"
+    elif [ -n "${HOME:-}" ] || [ -n "${XDG_CONFIG_HOME:-}" ]; then
+      if [ -e "${default_cfg_dir}/proxmox.yaml" ] || [ -L "${default_cfg_dir}/proxmox.yaml" ]; then
+        inv_raw="${default_cfg_dir}/proxmox.yaml"
+      fi
+    fi
+  fi
+  if [ -z "${inv_raw}" ]; then
+    echo "ERROR: live requires --inventory <0600-path> (or a 0600 inventory at ${default_cfg_dir}/proxmox.yaml)" >&2
     return 2
+  fi
+  if [ -z "${env_raw}" ] && { [ -n "${HOME:-}" ] || [ -n "${XDG_CONFIG_HOME:-}" ]; }; then
+    if [ -e "${default_cfg_dir}/.env" ] || [ -L "${default_cfg_dir}/.env" ]; then
+      env_raw="${default_cfg_dir}/.env"
+    fi
+  fi
+  if [ -z "${allowed_cidrs}" ] && [ -n "${PROXMOX_ALLOWED_CIDRS:-}" ]; then
+    allowed_cidrs="${PROXMOX_ALLOWED_CIDRS}"
   fi
   case "${network_mode}" in
     bridge|host) ;;

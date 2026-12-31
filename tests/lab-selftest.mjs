@@ -504,6 +504,45 @@ function testRunLabCliAndRuleZeroGuards() {
     const helpRes = runBash([RUN_LAB, '--json', 'help'], { SANDBOX_DIR: sandboxPath });
     assert.equal(helpRes.status, 0);
     assert.equal(JSON.parse(helpRes.stdout).commands.includes('live'), true);
+
+    // 9g. Default auto-discovery via XDG_CONFIG_HOME/mcp-proxmox-rest/{proxmox.yaml,.env} & PROXMOX_INVENTORY_FILE
+    // enforces SEC-01 (exit 1 on loose 0644 default files) and exits 2 when absent
+    const xdgDir = path.join(tmpBase, 'xdg-cfg');
+    const defaultMcpDir = path.join(xdgDir, 'mcp-proxmox-rest');
+    fs.mkdirSync(defaultMcpDir, { recursive: true, mode: 0o700 });
+    const defInv = path.join(defaultMcpDir, 'proxmox.yaml');
+    const defEnv = path.join(defaultMcpDir, '.env');
+    fs.writeFileSync(defInv, 'targets: []\n', { mode: 0o644 });
+    fs.chmodSync(defInv, 0o644);
+    const looseDefaultInvRes = runBash([RUN_LAB, '--json', 'live'], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: fakeUpstream,
+      XDG_CONFIG_HOME: xdgDir,
+      PROXMOX_INVENTORY_FILE: '',
+    });
+    assert.equal(looseDefaultInvRes.status, 1, `Expected SEC-01 RC=1 on loose default proxmox.yaml, got ${looseDefaultInvRes.status}`);
+    assert.match(JSON.parse(looseDefaultInvRes.stdout).tail, /SEC-01/);
+
+    fs.chmodSync(defInv, 0o600);
+    fs.writeFileSync(defEnv, 'FAKE_TEST_ONLY_TOKEN=abc123\n', { mode: 0o644 });
+    fs.chmodSync(defEnv, 0o644);
+    const looseDefaultEnvRes = runBash([RUN_LAB, '--json', 'live'], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: fakeUpstream,
+      XDG_CONFIG_HOME: xdgDir,
+      PROXMOX_INVENTORY_FILE: '',
+    });
+    assert.equal(looseDefaultEnvRes.status, 1, `Expected SEC-01 RC=1 on loose default .env, got ${looseDefaultEnvRes.status}`);
+    assert.match(JSON.parse(looseDefaultEnvRes.stdout).tail, /SEC-01/);
+
+    const envVarLooseRes = runBash([RUN_LAB, '--json', 'live'], {
+      SANDBOX_DIR: sandboxPath,
+      LAB_UPSTREAM_DIR: fakeUpstream,
+      XDG_CONFIG_HOME: path.join(tmpBase, 'empty-xdg'),
+      PROXMOX_INVENTORY_FILE: looseInv,
+    });
+    assert.equal(envVarLooseRes.status, 1, `Expected SEC-01 RC=1 on loose PROXMOX_INVENTORY_FILE, got ${envVarLooseRes.status}`);
+    assert.match(JSON.parse(envVarLooseRes.stdout).tail, /SEC-01/);
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }

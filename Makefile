@@ -17,8 +17,7 @@ scenario:
 	@./harness/run-lab.sh --json scenario "$(SCENARIO)"
 
 live:
-	@test -n "$(INVENTORY)" || { echo "Usage: make live INVENTORY=<0600-path> [ENV_FILE=<0600-path>] [LIVE_ARGS='--allow-writes --test-vmid 900']" >&2; exit 2; }
-	@./harness/run-lab.sh --json live --inventory "$(INVENTORY)" $(if $(ENV_FILE),--env-file "$(ENV_FILE)",) $(LIVE_ARGS)
+	@./harness/run-lab.sh --json live $(if $(INVENTORY),--inventory "$(INVENTORY)",) $(if $(ENV_FILE),--env-file "$(ENV_FILE)",) $(LIVE_ARGS)
 
 sandbox:
 	@./harness/run-lab.sh sandbox
