@@ -185,6 +185,14 @@ function testRunLabCliAndRuleZeroGuards() {
     assert.equal(cleanNestedLog.stderr, '');
     assert.equal(JSON.parse(cleanNestedLog.stdout).exit_code, 2);
 
+    // L4-01: clean failure without --log-dir must omit deleted log_path
+    const cleanFail = runBash([RUN_LAB, '--json', 'clean', 'extra-arg'], { SANDBOX_DIR: sandboxPath });
+    assert.equal(cleanFail.status, 2);
+    assert.equal(cleanFail.stderr, '');
+    const cleanFailParsed = JSON.parse(cleanFail.stdout);
+    assert.equal(cleanFailParsed.ok, false);
+    assert.equal(cleanFailParsed.log_path, undefined);
+
     // 3c. L3-03: Empty --scenario "" and invalid sandbox args fail closed with exit 2
     assert.equal(runBash([SPAWN_SANDBOX, '--dest', sandboxPath, '--scenario', '']).status, 2);
     for (const badSandboxArgs of [
@@ -292,6 +300,9 @@ function testRunLabCliAndRuleZeroGuards() {
             eval "$(sed -n '/^json_escape()/,/^assert_rule_zero()/{ /^assert_rule_zero()/d; p; }' "${RUN_LAB}")"
             head_cut="$(truncate_head_bytes "áéíóú🚀" 5)"
             test "$head_cut" = "áé"
+            test -z "$(truncate_head_bytes "aá€🚀z" 0)"
+            test -z "$(truncate_tail_bytes "aá€🚀z" 0)"
+            test -z "$(truncate_tail_bytes "aá€🚀z" -5)"
             noisy_mb="$(node -e 'process.stdout.write("\\x1b[?25l\\x1b]0;t\\x07\\x1b[31m" + "á".repeat(2000) + "🚀".repeat(500) + "X")')"
             cleaned="$(printf '%s' "$noisy_mb" | strip_ansi)"
             emit_fail_json 1 "all" "/tmp/fake.log" "$cleaned"

@@ -44,6 +44,7 @@ export async function startSocketlessChaosProxy(targetHost, targetPort, initialR
           path: req.url ?? '/',
           method: req.method ?? 'GET',
           headers: req.headers,
+          agent: false,
         },
         (proxyRes) => {
           if (res.destroyed || res.writableEnded) {

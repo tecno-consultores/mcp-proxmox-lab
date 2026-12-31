@@ -80,6 +80,9 @@ byte_len() {
 truncate_head_bytes() {
   local LC_ALL=C
   local s="$1" max_bytes="$2"
+  if [ "${max_bytes}" -le 0 ]; then
+    return 0
+  fi
   local len="${#s}"
   if [ "${len}" -le "${max_bytes}" ]; then
     printf '%s' "${s}"
@@ -125,6 +128,9 @@ truncate_head_bytes() {
 truncate_tail_bytes() {
   local LC_ALL=C
   local s="$1" max_bytes="$2"
+  if [ "${max_bytes}" -le 0 ]; then
+    return 0
+  fi
   local len="${#s}"
   if [ "${len}" -le "${max_bytes}" ]; then
     printf '%s' "${s}"
@@ -209,13 +215,21 @@ emit_fail_json() {
   local rc="$1" cmd="$2" log_path="$3" raw_tail="$4"
   local esc_cmd esc_log esc_tail out max_raw=3500
   esc_cmd="$(json_escape "$(truncate_head_bytes "$(sanitize_one_line "${cmd}")" 64)")"
-  esc_log="$(json_escape "${log_path}")"
+  esc_log=""
+  if [ -n "${log_path}" ]; then
+    esc_log="$(json_escape "${log_path}")"
+  fi
   local cur_raw
   cur_raw="$(truncate_tail_bytes "${raw_tail}" "${max_raw}")"
   while :; do
     esc_tail="$(json_escape "${cur_raw}")"
-    out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s failed (exit %d)","log_path":"%s","tail":"%s"}' \
-      "${LAB_NAME}" "${esc_cmd}" "${rc}" "${SECONDS}" "${esc_cmd}" "${rc}" "${esc_log}" "${esc_tail}")"
+    if [ -n "${esc_log}" ]; then
+      out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s failed (exit %d)","log_path":"%s","tail":"%s"}' \
+        "${LAB_NAME}" "${esc_cmd}" "${rc}" "${SECONDS}" "${esc_cmd}" "${rc}" "${esc_log}" "${esc_tail}")"
+    else
+      out="$(printf '{"schema_version":"1.0.0","tool":"%s","ok":false,"status":"FAIL","command":"%s","exit_code":%d,"duration_seconds":%d,"summary":"%s failed (exit %d)","tail":"%s"}' \
+        "${LAB_NAME}" "${esc_cmd}" "${rc}" "${SECONDS}" "${esc_cmd}" "${rc}" "${esc_tail}")"
+    fi
     if [ "$(byte_len "${out}")" -le 8191 ] || [ "${max_raw}" -le 64 ]; then
       break
     fi
@@ -531,10 +545,13 @@ if [ -f "${LOG_FILE}" ]; then
 fi
 if [ -n "${TEMP_LOG_DIR}" ]; then
   rm -rf -- "${TEMP_LOG_DIR}" 2>/dev/null || true
+  LOG_FILE=""
 fi
 if [ "${JSON_MODE}" -eq 1 ]; then
   emit_fail_json "${RUN_RC}" "${CMD}" "${LOG_FILE}" "${RAW_TAIL}"
-else
+elif [ -n "${LOG_FILE}" ]; then
   printf 'FAIL %-16s (exit=%d, duration=%ds, log=%s)\n%s\n' "${CMD}" "${RUN_RC}" "${SECONDS}" "${LOG_FILE}" "$(truncate_tail_bytes "${RAW_TAIL}" 3500)" >&2
+else
+  printf 'FAIL %-16s (exit=%d, duration=%ds)\n%s\n' "${CMD}" "${RUN_RC}" "${SECONDS}" "$(truncate_tail_bytes "${RAW_TAIL}" 3500)" >&2
 fi
 exit "${RUN_RC}"
