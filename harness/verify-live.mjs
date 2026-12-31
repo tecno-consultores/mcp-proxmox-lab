@@ -98,6 +98,7 @@ function parseCliArgs(argv) {
     testVmid: null,
     testNode: '',
     testKind: '',
+    ephemeralCloneFrom: null,
     onlineExternal: false,
   };
 
@@ -152,6 +153,18 @@ function parseCliArgs(argv) {
         opts.testKind = k;
         break;
       }
+      case '--ephemeral-clone-from': {
+        const raw = next();
+        if (!/^\d+$/.test(raw)) {
+          throw new CliUsageError(`Invalid --ephemeral-clone-from '${raw}'; expected integer >= 100.`);
+        }
+        const n = Number(raw);
+        if (!Number.isSafeInteger(n) || n < 100 || n > 999_999_999) {
+          throw new CliUsageError(`Invalid --ephemeral-clone-from '${raw}'; expected integer in [100, 999999999].`);
+        }
+        opts.ephemeralCloneFrom = n;
+        break;
+      }
       case '--online-external':
         opts.onlineExternal = true;
         break;
@@ -166,8 +179,11 @@ function parseCliArgs(argv) {
   if (opts.allowWrites && opts.testVmid === null) {
     throw new CliUsageError('--allow-writes requires --test-vmid <int>=100.');
   }
-  if (!opts.allowWrites && (opts.testVmid !== null || opts.testNode !== '' || opts.testKind !== '')) {
-    throw new CliUsageError('--test-vmid/--test-node/--test-kind require explicit --allow-writes.');
+  if (!opts.allowWrites && (opts.testVmid !== null || opts.testNode !== '' || opts.testKind !== '' || opts.ephemeralCloneFrom !== null)) {
+    throw new CliUsageError('--test-vmid/--test-node/--test-kind/--ephemeral-clone-from require explicit --allow-writes.');
+  }
+  if (opts.ephemeralCloneFrom !== null && opts.ephemeralCloneFrom === opts.testVmid) {
+    throw new CliUsageError(`--ephemeral-clone-from (${opts.ephemeralCloneFrom}) cannot equal --test-vmid (${opts.testVmid}).`);
   }
   return opts;
 }
@@ -369,6 +385,7 @@ async function runLiveSuite(opts) {
     startMcpRuntime,
     runDoctorAsync,
     saveGoldenSnapshot0600,
+    pollUpidTask,
     MAX_MCP_TOOLS,
     ProxmoxSecurityError,
   } = upstream;
@@ -822,39 +839,12 @@ async function runLiveSuite(opts) {
 
       let guestNode = '';
       let guestKind = '';
+      let ephemeralCreated = false;
       try {
-        // 22. Locate --test-vmid and verify unprotected tags
         const client = writePool.getClient(target);
         const resourcesPayload = await client.getJson('/api2/json/cluster/resources?type=vm');
         const resources = Array.isArray(resourcesPayload?.data) ? resourcesPayload.data : [];
-        const matchedGuest = resources.find((r) => Number(r?.vmid) === opts.testVmid);
-        assert.ok(
-          matchedGuest,
-          `WRITE_PREFLIGHT_ERROR: --test-vmid ${opts.testVmid} was not found on target '${target.id}'.`
-        );
-        guestNode = String(matchedGuest.node || '').trim();
-        guestKind = matchedGuest.type === 'lxc' ? 'lxc' : 'qemu';
-        assert.ok(guestNode.length > 0, `WRITE_PREFLIGHT_ERROR: Could not resolve node for VMID ${opts.testVmid}.`);
-        if (opts.testNode) {
-          assert.equal(
-            guestNode,
-            opts.testNode,
-            `WRITE_PREFLIGHT_ERROR: VMID ${opts.testVmid} lives on node '${guestNode}', expected --test-node '${opts.testNode}'.`
-          );
-        }
-        if (opts.testKind) {
-          assert.equal(
-            guestKind,
-            opts.testKind,
-            `WRITE_PREFLIGHT_ERROR: VMID ${opts.testVmid} is '${guestKind}', expected --test-kind '${opts.testKind}'.`
-          );
-        }
-        const cfgPayload = await client.getJson(
-          `/api2/json/nodes/${encodeURIComponent(guestNode)}/${guestKind}/${opts.testVmid}/config`
-        );
-        const liveTags = parseProxmoxTagsString(cfgPayload?.data?.tags);
-        assertNotProtectedTags(liveTags, false);
-        recordPass('live_22_write_preflight_guest_guard', `${guestKind}/${opts.testVmid}@${guestNode} unprotected`);
+        const existingGuest = resources.find((r) => Number(r?.vmid) === opts.testVmid);
 
         // Boot real writable MCP runtime over InMemoryTransport
         const rwRuntimeConfig = {
@@ -883,6 +873,167 @@ async function runLiveSuite(opts) {
         await rwClient.connect(rwClientTransport);
 
         try {
+          // 22. Locate existing --test-vmid OR provision ephemeral clone from --ephemeral-clone-from
+          if (opts.ephemeralCloneFrom !== null) {
+            assert.equal(
+              existingGuest,
+              undefined,
+              `WRITE_PREFLIGHT_ERROR: --test-vmid ${opts.testVmid} already exists on target '${target.id}'; refusing to overwrite or destroy a pre-existing guest.`
+            );
+            const tplRes = resources.find((r) => Number(r?.vmid) === opts.ephemeralCloneFrom);
+            assert.ok(
+              tplRes,
+              `WRITE_PREFLIGHT_ERROR: --ephemeral-clone-from template VMID ${opts.ephemeralCloneFrom} was not found on target '${target.id}'.`
+            );
+            assert.equal(
+              Number(tplRes.template),
+              1,
+              `WRITE_PREFLIGHT_ERROR: VMID ${opts.ephemeralCloneFrom} is not a template (template=1 required).`
+            );
+            guestNode = String(tplRes.node || '').trim();
+            guestKind = tplRes.type === 'lxc' ? 'lxc' : 'qemu';
+            assert.ok(guestNode.length > 0, `WRITE_PREFLIGHT_ERROR: Could not resolve node for template VMID ${opts.ephemeralCloneFrom}.`);
+            if (opts.testNode) {
+              assert.equal(guestNode, opts.testNode, `Template lives on '${guestNode}', expected --test-node '${opts.testNode}'.`);
+            }
+            if (opts.testKind) {
+              assert.equal(guestKind, opts.testKind, `Template is '${guestKind}', expected --test-kind '${opts.testKind}'.`);
+            }
+
+            const tplCfgPayload = await client.getJson(
+              `/api2/json/nodes/${encodeURIComponent(guestNode)}/${guestKind}/${opts.ephemeralCloneFrom}/config`
+            );
+            const tplCfg = tplCfgPayload?.data || {};
+            const rawDiskSpec = String(tplCfg.rootfs || tplCfg.scsi0 || tplCfg.virtio0 || tplCfg.sata0 || tplCfg.ide0 || '');
+            let storageName = rawDiskSpec.includes(':') ? rawDiskSpec.split(':')[0].trim() : '';
+            if (!storageName) {
+              const stListPayload = await client.getJson(`/api2/json/nodes/${encodeURIComponent(guestNode)}/storage`);
+              const stList = Array.isArray(stListPayload?.data) ? stListPayload.data : [];
+              const reqContent = guestKind === 'lxc' ? 'rootdir' : 'images';
+              const activeSt = stList.find(
+                (s) => s?.active !== 0 && s?.enabled !== 0 && String(s?.content || '').toLowerCase().includes(reqContent)
+              );
+              storageName = String(activeSt?.storage || '').trim();
+            }
+            assert.ok(storageName.length > 0, `WRITE_PREFLIGHT_ERROR: Could not resolve compatible storage on node '${guestNode}'.`);
+
+            const net0Str = String(tplCfg.net0 || '');
+            const bridgeMatch = /(?:^|,)bridge=([A-Za-z0-9._-]+)/.exec(net0Str);
+            let bridgeName = bridgeMatch ? bridgeMatch[1] : '';
+            if (!bridgeName) {
+              const netListPayload = await client.getJson(`/api2/json/nodes/${encodeURIComponent(guestNode)}/network`);
+              const netList = Array.isArray(netListPayload?.data) ? netListPayload.data : [];
+              const activeBr = netList.find((n) => n?.type === 'bridge' && n?.active !== 0);
+              bridgeName = String(activeBr?.iface || 'vmbr0');
+            }
+
+            const provParams = {
+              kind: guestKind,
+              node: guestNode,
+              vmid: opts.testVmid,
+              hostname: `lab-ephemeral-${opts.testVmid}`,
+              template_vmid: opts.ephemeralCloneFrom,
+              cores: 1,
+              memory_mb: 512,
+              storage: storageName,
+              network: { bridge: bridgeName, ip: 'dhcp' },
+              tags: ['lab-ephemeral'],
+              start: false,
+              ...(guestKind === 'qemu'
+                ? {
+                    disk_gb: 20,
+                    ssh_public_keys: [
+                      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestPublicKeyBlob0123456789ABCDEF lab@mcp-proxmox-lab',
+                    ],
+                  }
+                : {}),
+            };
+
+            // Step A: dry_run=true -> signed plan + 128-bit Base32 approval code on stderr
+            const provDry = await captureStderrDuring(() =>
+              callMcpTool(
+                rwClient,
+                'proxmox_provision_guest',
+                { target_id: target.id, dry_run: true, params: provParams },
+                assertNoSecretLeak
+              )
+            );
+            assert.equal(provDry.result.envelope.ok, true, provDry.result.envelope.summary);
+            assert.equal(provDry.result.envelope.data.dry_run, true);
+            const provPlanId = provDry.result.envelope.data.plan_id;
+            assert.ok(typeof provPlanId === 'string' && provPlanId.length > 0, 'Missing provision plan_id');
+            const provCodeMatch = APPROVAL_CODE_RE.exec(provDry.stderr);
+            assert.ok(provCodeMatch && provCodeMatch[1], 'Expected 128-bit Base32 provision approval code on stderr');
+            const provCode = provCodeMatch[1];
+            assert.equal(provCode.replaceAll('-', '').length, 26);
+
+            // Step B (negative): wrong approval code must be rejected
+            const provWrong = await callMcpTool(
+              rwClient,
+              'proxmox_provision_guest',
+              {
+                target_id: target.id,
+                dry_run: false,
+                params: { ...provParams, plan_id: provPlanId, approval_code: 'AAAAAAAAAAAAAAAAAAAAAAAAAA' },
+              },
+              assertNoSecretLeak
+            );
+            assert.equal(provWrong.envelope.ok, false, 'Wrong provision approval_code MUST fail closed');
+
+            // Step C (positive): apply real clone (mark ephemeralCreated BEFORE call so finally always destroys it)
+            ephemeralCreated = true;
+            const provLive = await callMcpTool(
+              rwClient,
+              'proxmox_provision_guest',
+              {
+                target_id: target.id,
+                dry_run: false,
+                params: { ...provParams, plan_id: provPlanId, approval_code: provCode },
+              },
+              assertNoSecretLeak
+            );
+            assert.equal(provLive.envelope.ok, true, provLive.envelope.summary);
+            assert.equal(provLive.envelope.data.applied, true);
+            assert.equal(Number(provLive.envelope.data.vmid), opts.testVmid);
+
+            // Verify live guest config exists & has zero protected tags
+            const newCfgPayload = await client.getJson(
+              `/api2/json/nodes/${encodeURIComponent(guestNode)}/${guestKind}/${opts.testVmid}/config`
+            );
+            assertNotProtectedTags(parseProxmoxTagsString(newCfgPayload?.data?.tags), false);
+            recordPass(
+              'live_22_write_ephemeral_provision',
+              `cloned ${guestKind}/${opts.ephemeralCloneFrom}->${opts.testVmid}@${guestNode} (${storageName}/${bridgeName})`
+            );
+          } else {
+            assert.ok(
+              existingGuest,
+              `WRITE_PREFLIGHT_ERROR: --test-vmid ${opts.testVmid} was not found on target '${target.id}'.`
+            );
+            guestNode = String(existingGuest.node || '').trim();
+            guestKind = existingGuest.type === 'lxc' ? 'lxc' : 'qemu';
+            assert.ok(guestNode.length > 0, `WRITE_PREFLIGHT_ERROR: Could not resolve node for VMID ${opts.testVmid}.`);
+            if (opts.testNode) {
+              assert.equal(
+                guestNode,
+                opts.testNode,
+                `WRITE_PREFLIGHT_ERROR: VMID ${opts.testVmid} lives on node '${guestNode}', expected --test-node '${opts.testNode}'.`
+              );
+            }
+            if (opts.testKind) {
+              assert.equal(
+                guestKind,
+                opts.testKind,
+                `WRITE_PREFLIGHT_ERROR: VMID ${opts.testVmid} is '${guestKind}', expected --test-kind '${opts.testKind}'.`
+              );
+            }
+            const cfgPayload = await client.getJson(
+              `/api2/json/nodes/${encodeURIComponent(guestNode)}/${guestKind}/${opts.testVmid}/config`
+            );
+            const liveTags = parseProxmoxTagsString(cfgPayload?.data?.tags);
+            assertNotProtectedTags(liveTags, false);
+            recordPass('live_22_write_preflight_guest_guard', `${guestKind}/${opts.testVmid}@${guestNode} unprotected`);
+          }
           // 23. Reversible snapshot lifecycle (dry_run -> create -> verify -> delete -> verify)
           {
             const snapName = `lab_live_${String(Date.now()).slice(-8)}`;
@@ -1046,6 +1197,32 @@ async function runLiveSuite(opts) {
         } finally {
           await rwClient.close();
           await rwRuntime.close();
+          if (ephemeralCreated && guestNode && guestKind) {
+            const checkPayload = await client.getJson('/api2/json/cluster/resources?type=vm');
+            const checkList = Array.isArray(checkPayload?.data) ? checkPayload.data : [];
+            const stillPresent = checkList.some((r) => Number(r?.vmid) === opts.testVmid);
+            if (stillPresent) {
+              const ephCfgPath = `/api2/json/nodes/${encodeURIComponent(guestNode)}/${guestKind}/${opts.testVmid}/config`;
+              const ephCfgPayload = await client.getJson(ephCfgPath);
+              if (Number(ephCfgPayload?.data?.protection) === 1) {
+                await client.putJson(ephCfgPath, { protection: 0 });
+              }
+              const delPath = `/api2/json/nodes/${encodeURIComponent(guestNode)}/${guestKind}/${opts.testVmid}?purge=1&force=1`;
+              const delRes = await client.deleteJson(delPath);
+              const delUpid = typeof delRes?.data === 'string' ? delRes.data : '';
+              if (delUpid) {
+                await pollUpidTask(client, guestNode, delUpid);
+              }
+              const afterDestroyPayload = await client.getJson('/api2/json/cluster/resources?type=vm');
+              const afterDestroyList = Array.isArray(afterDestroyPayload?.data) ? afterDestroyPayload.data : [];
+              assert.equal(
+                afterDestroyList.some((r) => Number(r?.vmid) === opts.testVmid),
+                false,
+                `Ephemeral guest ${guestKind}/${opts.testVmid}@${guestNode} was NOT removed during cleanup!`
+              );
+              recordPass('live_25_write_ephemeral_cleanup', `destroyed+verified absent ${guestKind}/${opts.testVmid}@${guestNode}`);
+            }
+          }
         }
       } finally {
         await writePool.close();
@@ -1054,7 +1231,11 @@ async function runLiveSuite(opts) {
 
     const passed = results.filter((r) => r.status === 'PASS').length;
     const skipped = results.filter((r) => r.status === 'SKIP').length;
-    const modeLabel = opts.allowWrites ? `rw:vmid=${opts.testVmid}` : 'ro';
+    const modeLabel = opts.allowWrites
+      ? opts.ephemeralCloneFrom !== null
+        ? `rw:clone=${opts.ephemeralCloneFrom}->${opts.testVmid}`
+        : `rw:vmid=${opts.testVmid}`
+      : 'ro';
     console.log(
       `LAB_SUMMARY: mcp-proxmox-lab live (${modeLabel}) ${passed}/${results.length} checks passed (${skipped} skipped) on target=${target.id}`
     );

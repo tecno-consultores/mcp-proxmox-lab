@@ -59,6 +59,7 @@ Live options (opt-in; all/scenario stay strictly --network none):
   --test-vmid <int>             Disposable non-protected guest VMID >= 100 (requires --allow-writes)
   --test-node <name>            Optional node assertion for --test-vmid (requires --allow-writes)
   --test-kind <qemu|lxc>        Optional guest kind assertion for --test-vmid (requires --allow-writes)
+  --ephemeral-clone-from <int>  Clone template VMID -> --test-vmid via proxmox_provision_guest & destroy in finally (requires --allow-writes --test-vmid)
   --network-mode <bridge|host>  Docker network mode for live only (default: bridge)
   --online-external             Allow external docs/NVD checks during live run (default: offline external)
 
@@ -354,7 +355,7 @@ run_verifier() {
 
 run_live_command() {
   local inv_raw="" env_raw="" ca_raw="" target_id="" allowed_cidrs=""
-  local allow_writes=0 test_vmid="" test_node="" test_kind=""
+  local allow_writes=0 test_vmid="" test_node="" test_kind="" ephemeral_clone_from=""
   local network_mode="bridge" online_external=0
 
   while [ "$#" -gt 0 ]; do
@@ -385,6 +386,9 @@ run_live_command() {
       --test-kind)
         [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --test-kind requires 'qemu' or 'lxc'" >&2; return 2; }
         test_kind="$2"; shift 2 ;;
+      --ephemeral-clone-from)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --ephemeral-clone-from requires a template VMID >= 100" >&2; return 2; }
+        ephemeral_clone_from="$2"; shift 2 ;;
       --network-mode)
         [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: live --network-mode requires 'bridge' or 'host'" >&2; return 2; }
         network_mode="$2"; shift 2 ;;
@@ -436,14 +440,24 @@ run_live_command() {
       return 2
     fi
   else
-    if [ -n "${test_vmid}" ] || [ -n "${test_node}" ] || [ -n "${test_kind}" ]; then
-      echo "ERROR: live --test-vmid/--test-node/--test-kind require explicit --allow-writes opt-in" >&2
+    if [ -n "${test_vmid}" ] || [ -n "${test_node}" ] || [ -n "${test_kind}" ] || [ -n "${ephemeral_clone_from}" ]; then
+      echo "ERROR: live --test-vmid/--test-node/--test-kind/--ephemeral-clone-from require explicit --allow-writes opt-in" >&2
       return 2
     fi
   fi
   if [ -n "${test_vmid}" ]; then
     if ! [[ "${test_vmid}" =~ ^[0-9]+$ ]] || [ "${test_vmid}" -lt 100 ] || [ "${test_vmid}" -gt 999999999 ]; then
       echo "ERROR: live --test-vmid must be an integer between 100 and 999999999 (got '${test_vmid}')" >&2
+      return 2
+    fi
+  fi
+  if [ -n "${ephemeral_clone_from}" ]; then
+    if ! [[ "${ephemeral_clone_from}" =~ ^[0-9]+$ ]] || [ "${ephemeral_clone_from}" -lt 100 ] || [ "${ephemeral_clone_from}" -gt 999999999 ]; then
+      echo "ERROR: live --ephemeral-clone-from must be an integer between 100 and 999999999 (got '${ephemeral_clone_from}')" >&2
+      return 2
+    fi
+    if [ "${ephemeral_clone_from}" = "${test_vmid}" ]; then
+      echo "ERROR: live --ephemeral-clone-from (${ephemeral_clone_from}) cannot equal --test-vmid (${test_vmid})" >&2
       return 2
     fi
   fi
@@ -528,6 +542,7 @@ run_live_command() {
     verifier_args+=(--allow-writes --test-vmid "${test_vmid}")
     [ -n "${test_node}" ] && verifier_args+=(--test-node "${test_node}")
     [ -n "${test_kind}" ] && verifier_args+=(--test-kind "${test_kind}")
+    [ -n "${ephemeral_clone_from}" ] && verifier_args+=(--ephemeral-clone-from "${ephemeral_clone_from}")
   fi
   [ "${online_external}" -eq 1 ] && verifier_args+=(--online-external)
 

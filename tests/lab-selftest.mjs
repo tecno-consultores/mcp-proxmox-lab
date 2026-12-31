@@ -428,6 +428,9 @@ function testRunLabCliAndRuleZeroGuards() {
       ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', '99'],
       ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', 'abc'],
       ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', '901', '--test-kind', 'vm'],
+      ['live', '--inventory', validInv, '--ephemeral-clone-from', '100'],
+      ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', '300', '--ephemeral-clone-from', '99'],
+      ['live', '--inventory', validInv, '--allow-writes', '--test-vmid', '300', '--ephemeral-clone-from', '300'],
       ['live', '--inventory', validInv, '--network-mode', 'invalid'],
       ['live', '--inventory', validInv, '--target', '../escape'],
     ]) {
@@ -495,6 +498,9 @@ function testRunLabCliAndRuleZeroGuards() {
       ['--inventory', validInv, '--test-vmid', '901'],
       ['--inventory', validInv, '--allow-writes', '--test-vmid', '50'],
       ['--inventory', validInv, '--allow-writes', '--test-vmid', '901', '--test-kind', 'other'],
+      ['--inventory', validInv, '--ephemeral-clone-from', '100'],
+      ['--inventory', validInv, '--allow-writes', '--test-vmid', '300', '--ephemeral-clone-from', '300'],
+      ['--inventory', validInv, '--allow-writes', '--test-vmid', '300', '--ephemeral-clone-from', 'abc'],
     ]) {
       const vRes = spawnSync(process.execPath, [VERIFY_LIVE_MJS, ...badLiveVerifierArgs], { encoding: 'utf8' });
       assert.equal(vRes.status, 2, `Expected verify-live.mjs RC=2 for ${JSON.stringify(badLiveVerifierArgs)}, got ${vRes.status}`);

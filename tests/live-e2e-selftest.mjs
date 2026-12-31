@@ -105,6 +105,7 @@ async function main() {
 
   // Stateful mock Proxmox VE 8.3 API over real TLS 1.3 loopback
   const state = {
+    ephemeralGuests: new Map(),
     snapshots: {
       901: [{ name: 'current', description: 'You are here!' }],
     },
@@ -172,17 +173,139 @@ async function main() {
       const all = [
         { type: 'node', node: 'pve1', status: 'online', cpu: 0.12, maxcpu: 8, mem: 4 * 1024 ** 3, maxmem: 32 * 1024 ** 3 },
         { type: 'storage', node: 'pve1', storage: 'local-zfs', plugintype: 'zfspool', status: 'available', disk: 20 * 1024 ** 3, maxdisk: 200 * 1024 ** 3 },
-        { type: 'qemu', node: 'pve1', vmid: 100, name: 'prod-db', status: 'running', tags: 'prod;critical', maxmem: 4 * 1024 ** 3, mem: 2 * 1024 ** 3, maxcpu: 2 },
+        { type: 'lxc', node: 'pve1', vmid: 100, name: 'plantilla', template: 1, status: 'stopped', maxmem: 1024 ** 3, mem: 0, maxcpu: 2 },
+        { type: 'qemu', node: 'pve1', vmid: 101, name: 'prod-db', status: 'running', tags: 'prod;critical', maxmem: 4 * 1024 ** 3, mem: 2 * 1024 ** 3, maxcpu: 2 },
         { type: 'qemu', node: 'pve1', vmid: 901, name: 'lab-disposable', status: 'stopped', tags: 'lab', maxmem: 2 * 1024 ** 3, mem: 0, maxcpu: 2 },
+        ...state.ephemeralGuests.values(),
       ];
       const filtered = type === 'vm' ? all.filter((r) => r.type === 'qemu' || r.type === 'lxc') : all;
       return sendJson(200, { data: filtered });
     }
-    if (method === 'GET' && p === '/api2/json/nodes/pve1/qemu/100/config') {
+    if (method === 'GET' && p === '/api2/json/nodes/pve1/status') {
+      return sendJson(200, {
+        data: {
+          memory: { total: 32 * 1024 ** 3, used: 4 * 1024 ** 3, free: 28 * 1024 ** 3 },
+          cpuinfo: { cpus: 8 },
+        },
+      });
+    }
+    if (method === 'GET' && p === '/api2/json/nodes/pve1/storage') {
+      return sendJson(200, {
+        data: [
+          { storage: 'local-zfs', active: 1, enabled: 1, content: 'rootdir,images', avail: 180 * 1024 ** 3 },
+        ],
+      });
+    }
+    if (method === 'GET' && p === '/api2/json/cluster/backup') {
+      return sendJson(200, { data: [] });
+    }
+    if (method === 'GET' && p === '/api2/json/nodes/pve1/lxc/100/config') {
+      return sendJson(200, {
+        data: {
+          hostname: 'plantilla',
+          template: 1,
+          protection: 1,
+          unprivileged: 1,
+          features: 'keyctl=1,nesting=1',
+          rootfs: 'local-zfs:subvol-100-disk-0,size=10G',
+          net0: 'name=eth0,bridge=vmbr0,ip=dhcp',
+        },
+      });
+    }
+    if (method === 'POST' && p === '/api2/json/nodes/pve1/lxc/100/clone') {
+      state.mutationsCount += 1;
+      const newid = Number(body.newid);
+      state.ephemeralGuests.set(newid, {
+        type: 'lxc',
+        node: 'pve1',
+        vmid: newid,
+        name: String(body.hostname || `ct-${newid}`),
+        template: 0,
+        protection: 1, // Real PVE inherits protection=1 from protected templates!
+        status: 'stopped',
+        tags: 'lab-ephemeral',
+        maxmem: 512 * 1024 ** 2,
+        mem: 0,
+        maxcpu: 1,
+      });
+      state.snapshots[newid] = [{ name: 'current', description: 'You are here!' }];
+      state.firewallRules[newid] = [];
+      return sendJson(200, { data: `UPID:pve1:00001010:00000010:67000010:vzclone:${newid}:mcp-lab@pve:` });
+    }
+    if (method === 'GET' && p === '/api2/json/nodes/pve1/qemu/101/config') {
       return sendJson(200, { data: { name: 'prod-db', tags: 'prod;critical', cores: 2, memory: 4096 } });
     }
     if (method === 'GET' && p === '/api2/json/nodes/pve1/qemu/901/config') {
       return sendJson(200, { data: { name: 'lab-disposable', tags: 'lab', cores: 2, memory: 2048 } });
+    }
+    const ephLxcMatch = /^\/api2\/json\/nodes\/pve1\/lxc\/(\d+)(\/.*)?$/.exec(p);
+    if (ephLxcMatch && state.ephemeralGuests.has(Number(ephLxcMatch[1]))) {
+      const vmid = Number(ephLxcMatch[1]);
+      const sub = ephLxcMatch[2] || '';
+      if (method === 'GET' && sub === '/config') {
+        const g = state.ephemeralGuests.get(vmid);
+        return sendJson(200, { data: { hostname: g.name, tags: g.tags, protection: g.protection, cores: 1, memory: 512 } });
+      }
+      if (method === 'PUT' && sub === '/config') {
+        state.mutationsCount += 1;
+        const g = state.ephemeralGuests.get(vmid);
+        if (typeof body.tags === 'string') g.tags = body.tags;
+        if (body.protection !== undefined) g.protection = Number(body.protection);
+        return sendJson(200, { data: null });
+      }
+      if (method === 'GET' && sub === '/status/current') {
+        return sendJson(200, { data: { status: 'stopped', vmid } });
+      }
+      if (method === 'DELETE' && sub === '') {
+        const g = state.ephemeralGuests.get(vmid);
+        if (Number(g?.protection) === 1) {
+          return sendJson(500, { message: `can't remove CT ${vmid} - protection mode enabled\n`, data: null });
+        }
+        state.mutationsCount += 1;
+        state.ephemeralGuests.delete(vmid);
+        delete state.snapshots[vmid];
+        delete state.firewallRules[vmid];
+        return sendJson(200, { data: `UPID:pve1:00001020:00000020:67000020:vzdestroy:${vmid}:mcp-lab@pve:` });
+      }
+      if (method === 'GET' && sub === '/snapshot') {
+        return sendJson(200, { data: state.snapshots[vmid] || [] });
+      }
+      if (method === 'POST' && sub === '/snapshot') {
+        state.mutationsCount += 1;
+        state.snapshots[vmid].push({ name: String(body.snapname || ''), snaptime: Math.floor(Date.now() / 1000) });
+        return sendJson(200, { data: `UPID:pve1:00001030:00000030:67000030:vzsnapshot:${vmid}:mcp-lab@pve:` });
+      }
+      if (method === 'DELETE' && sub.startsWith('/snapshot/')) {
+        state.mutationsCount += 1;
+        const snapname = decodeURIComponent(sub.split('/').pop() || '');
+        state.snapshots[vmid] = (state.snapshots[vmid] || []).filter((s) => s.name !== snapname);
+        return sendJson(200, { data: `UPID:pve1:00001031:00000031:67000031:vzdelsnapshot:${vmid}:mcp-lab@pve:` });
+      }
+      if (method === 'GET' && sub === '/firewall/rules') {
+        return sendJson(200, { data: state.firewallRules[vmid] || [] });
+      }
+      if (method === 'POST' && sub === '/firewall/rules') {
+        state.mutationsCount += 1;
+        const cur = state.firewallRules[vmid] || [];
+        const nextRule = {
+          pos: 0,
+          type: String(body.type || 'in'),
+          action: String(body.action || 'ACCEPT'),
+          enable: Number(body.enable ?? 0),
+          comment: String(body.comment || ''),
+          digest: 'b'.repeat(40),
+        };
+        state.firewallRules[vmid] = [nextRule, ...cur.map((r, idx) => ({ ...r, pos: idx + 1, digest: 'b'.repeat(40) }))];
+        return sendJson(200, { data: null });
+      }
+      if (method === 'DELETE' && sub.startsWith('/firewall/rules/')) {
+        state.mutationsCount += 1;
+        const pos = Number(sub.split('/').pop());
+        state.firewallRules[vmid] = (state.firewallRules[vmid] || [])
+          .filter((r) => r.pos !== pos)
+          .map((r, idx) => ({ ...r, pos: idx, digest: 'c'.repeat(40) }));
+        return sendJson(200, { data: null });
+      }
     }
     if (method === 'GET' && p === '/api2/json/nodes/pve1/qemu/901/snapshot') {
       return sendJson(200, { data: state.snapshots[901] });
@@ -338,7 +461,7 @@ async function main() {
     assert.equal(state.mutationsCount, 0, `RO mode MUST execute 0 mutations (executed ${state.mutationsCount})`);
     console.log('PASS live-e2e-selftest:ro-mode (20/24 PASS, 4 SKIP, 0 mutations, 0 leaks)');
 
-    // Mode 2: Protected guest refusal (--allow-writes --test-vmid 100 has prod;critical tags -> fail closed, 0 mutations!)
+    // Mode 2: Protected guest refusal (--allow-writes --test-vmid 101 has prod;critical tags -> fail closed, 0 mutations!)
     const protRes = await runNodeScriptAsync(
       VERIFY_LIVE_MJS,
       [
@@ -346,16 +469,16 @@ async function main() {
         '--env-file', envPath,
         '--allowed-cidrs', '127.0.0.1/32',
         '--allow-writes',
-        '--test-vmid', '100',
+        '--test-vmid', '101',
       ],
       baseEnv
     );
-    assert.notEqual(protRes.status, 0, 'Protected VMID 100 MUST fail closed in --allow-writes mode');
+    assert.notEqual(protRes.status, 0, 'Protected VMID 101 MUST fail closed in --allow-writes mode');
     assert.match(protRes.stderr, /protected/i);
     assert.equal(state.mutationsCount, 0, 'Protected VMID refusal MUST execute 0 mutations');
     console.log('PASS live-e2e-selftest:protected-guest-refused (0 mutations)');
 
-    // Mode 3: Opt-in reversible writes (--allow-writes --test-vmid 901 --test-node pve1 --test-kind qemu)
+    // Mode 3: Opt-in reversible writes on existing guest (--allow-writes --test-vmid 901)
     const rwRes = await runNodeScriptAsync(
       VERIFY_LIVE_MJS,
       [
@@ -381,6 +504,30 @@ async function main() {
     assert.equal(state.firewallRules[901].length, 1, 'Temp Safe Mode probe firewall rule must be rolled back');
     assert.equal(state.firewallRules[901][0].comment, 'existing-ssh');
     console.log('PASS live-e2e-selftest:reversible-writes (23/24 PASS, 1 SKIP, 0 leftover state, 0 leaks)');
+
+    // Mode 4: Ephemeral clone from template 100 -> free VMID 300 -> snapshot + Safe Mode rollback -> auto-destroy 300
+    const ephRes = await runNodeScriptAsync(
+      VERIFY_LIVE_MJS,
+      [
+        '--inventory', invPath,
+        '--env-file', envPath,
+        '--allowed-cidrs', '127.0.0.1/32',
+        '--allow-writes',
+        '--test-vmid', '300',
+        '--ephemeral-clone-from', '100',
+      ],
+      baseEnv
+    );
+    assert.equal(ephRes.status, 0, `Ephemeral clone selftest failed:\nSTDOUT:\n${ephRes.stdout}\nSTDERR:\n${ephRes.stderr}`);
+    assert.match(ephRes.stdout, /PASS live_22_write_ephemeral_provision/);
+    assert.match(ephRes.stdout, /PASS live_23_write_snapshot_lifecycle/);
+    assert.match(ephRes.stdout, /PASS live_24_write_safemode_apply_autorollback/);
+    assert.match(ephRes.stdout, /PASS live_25_write_ephemeral_cleanup/);
+    assert.match(ephRes.stdout, /LAB_SUMMARY: mcp-proxmox-lab live \(rw:clone=100->300\) 24\/25 checks passed \(1 skipped\) on target=pve-loopback-01/);
+    assert.equal(ephRes.stdout.includes(tokenSecret), false, 'Ephemeral stdout leaked token secret!');
+    assert.equal(ephRes.stderr.includes(tokenSecret), false, 'Ephemeral stderr leaked token secret!');
+    assert.equal(state.ephemeralGuests.has(300), false, 'Ephemeral guest 300 must be completely destroyed in finally');
+    console.log('PASS live-e2e-selftest:ephemeral-clone (24/25 PASS, 1 SKIP, 300 destroyed, 0 leaks)');
   } finally {
     await new Promise((r) => {
       server.close(() => r());

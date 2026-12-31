@@ -29,6 +29,10 @@ make lint && make test && make test-live-selftest
   --inventory /path/to/0600-inventory.yaml \
   --env-file /path/to/0600-live.env \
   --allow-writes --test-vmid 901
+
+# Opt-in ephemeral template clone (clones template 100 -> free VMID 300 via proxmox_provision_guest, tests writes, destroys 300 in finally)
+./harness/run-lab.sh --json live \
+  --allow-writes --test-vmid 300 --ephemeral-clone-from 100
 ```
 
 ## Opt-In Live Suite (`live`)
@@ -37,7 +41,7 @@ The `live` subcommand (`harness/verify-live.mjs`) validates real changes in `../
 
 - **Security (`SEC-01`/`SEC-06`):** `--inventory` (auto-discovered from `$PROXMOX_INVENTORY_FILE` or `~/.config/mcp-proxmox-rest/proxmox.yaml` when omitted) and `--env-file` (auto-discovered from `~/.config/mcp-proxmox-rest/.env` if present) must be existing regular non-symlink `0600`/`0400` files stored outside this repository, bind-mounted `:ro` at `/run/live/*` (zero secrets in CLI `argv` or `docker inspect`), with a global zero-secret-leak scanner across every CLI, MCP, and exported SARIF output.
 - **Read-Only by default (`21` checks, `0` server mutations):** `doctor --live`, negative live TLS SHA-256 pin mismatch proof, all RO MCP tools (`29`-tool catalog, cluster health, storage/Ceph, workloads, network/firewall, HA, 360° diagnostics, `query_readonly` positive + denylist negative, backup coverage, snapshots/orphans, task logs, 30-directive CIS audit, offline CVE catalog, blast radius, local PVE `apidoc.js` docs grounding, `0600` SARIF 2.1.0 + `.sha256` + remediation bundle export, baseline `diff_config`, optional PBS datastores), and `WRITES_DISABLED` lock proofs.
-- **Reversible writes opt-in (`--allow-writes --test-vmid <id>`):** Fail-closed preflight refuses missing VMIDs or any guest carrying protected tags (`prod`, `critical`, `iac-managed`, etc.), then runs (1) `proxmox_manage_snapshot` `dry_run` -> `create` -> verify -> `delete` -> verify (cleanly skipping if guest storage lacks snapshot support), and (2) `proxmox_plan_remediation` -> wrong-code rejection -> `proxmox_apply_planned_change` on a disabled (`enable: 0`) guest firewall probe rule with forced post-verify rollback + independent live `GET` verification (`0` leftover state).
+- **Reversible writes opt-in (`--allow-writes --test-vmid <id>` `[--ephemeral-clone-from <tpl>]`):** Fail-closed preflight refuses missing VMIDs (unless `--ephemeral-clone-from <tpl>` is passed for a free VMID + real `template=1` source, which provisions via `proxmox_provision_guest` with `start: false` and unconditionally destroys the clone in `finally`) or any guest carrying protected tags (`prod`, `critical`, `iac-managed`, etc.), then runs (1) `proxmox_manage_snapshot` `dry_run` -> `create` -> verify -> `delete` -> verify (cleanly skipping if guest storage lacks snapshot support), and (2) `proxmox_plan_remediation` -> wrong-code rejection -> `proxmox_apply_planned_change` on a disabled (`enable: 0`) guest firewall probe rule with forced post-verify rollback + independent live `GET` verification (`0` leftover state).
 
 ## Scenarios (7)
 
