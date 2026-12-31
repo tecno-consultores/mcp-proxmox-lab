@@ -23,8 +23,14 @@ resolve_and_validate_sandbox_dest() {
   done
 
   local canon_tmp canon_lab
-  canon_tmp="$(cd -P /tmp && pwd)"
-  canon_lab="$(cd -P "${lab_root}" && pwd)"
+  if ! canon_tmp="$(cd -P /tmp 2>/dev/null && pwd)" || [ -z "${canon_tmp}" ]; then
+    echo "ERROR: Cannot resolve /tmp for ${label}" >&2
+    return 1
+  fi
+  if ! canon_lab="$(cd -P "${lab_root}" 2>/dev/null && pwd)" || [ -z "${canon_lab}" ]; then
+    echo "ERROR: Cannot resolve lab root '${lab_root}' for ${label}" >&2
+    return 1
+  fi
 
   if [ -z "${norm}" ] || [ "${norm}" = "/" ] || [ "${norm}" = "/tmp" ] || [ "${norm}" = "${canon_tmp}" ] || [ "${norm}" = "${HOME:-}" ] || [ "${norm}" = "${lab_root}" ] || [ "${norm}" = "${canon_lab}" ]; then
     echo "ERROR: Refusing unsafe ${label}: '${raw}'" >&2
@@ -91,7 +97,10 @@ resolve_and_validate_sandbox_dest() {
   fi
 
   local canon_existing
-  canon_existing="$(cd -P "${dir_to_resolve}" && pwd)"
+  if ! canon_existing="$(cd -P "${dir_to_resolve}" 2>/dev/null && pwd)" || [ -z "${canon_existing}" ]; then
+    echo "ERROR: Cannot traverse ancestor '${dir_to_resolve}' in ${label}: '${raw}'" >&2
+    return 1
+  fi
   if [ "${allow_kind}" = "tmp" ]; then
     if [ "${canon_existing}" != "${canon_tmp}" ] && [[ "${canon_existing}" != "${canon_tmp}/"* ]]; then
       echo "ERROR: Resolved ${label} escapes ${canon_tmp}: '${canon_existing}'" >&2
@@ -129,10 +138,16 @@ resolve_and_validate_log_dir() {
   done
 
   local canon_tmp canon_lab canon_upstream=""
-  canon_tmp="$(cd -P /tmp && pwd)"
-  canon_lab="$(cd -P "${lab_root}" && pwd)"
+  if ! canon_tmp="$(cd -P /tmp 2>/dev/null && pwd)" || [ -z "${canon_tmp}" ]; then
+    echo "ERROR: Cannot resolve /tmp for ${label}" >&2
+    return 1
+  fi
+  if ! canon_lab="$(cd -P "${lab_root}" 2>/dev/null && pwd)" || [ -z "${canon_lab}" ]; then
+    echo "ERROR: Cannot resolve lab root '${lab_root}' for ${label}" >&2
+    return 1
+  fi
   if [ -d "${upstream_root}" ]; then
-    canon_upstream="$(cd -P "${upstream_root}" && pwd)"
+    canon_upstream="$(cd -P "${upstream_root}" 2>/dev/null && pwd || true)"
   fi
 
   case "${norm}" in
@@ -197,7 +212,10 @@ resolve_and_validate_log_dir() {
   fi
 
   local canon_existing suffix canon_resolved
-  canon_existing="$(cd -P "${dir_to_resolve}" && pwd)"
+  if ! canon_existing="$(cd -P "${dir_to_resolve}" 2>/dev/null && pwd)" || [ -z "${canon_existing}" ]; then
+    echo "ERROR: Cannot traverse ancestor '${dir_to_resolve}' in ${label}: '${raw}'" >&2
+    return 1
+  fi
   if [ "${dir_to_resolve}" = "/" ]; then
     canon_resolved="${resolved}"
   else

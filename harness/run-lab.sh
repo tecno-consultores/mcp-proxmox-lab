@@ -399,7 +399,10 @@ if [ "${LOG_DIR_SET}" -eq 1 ]; then
       emit_error_json 2 "${CMD}" "${LOG_GUARD_ERR:-Invalid --log-dir path}"
       exit 2
     fi
-    resolve_and_validate_log_dir "${CUSTOM_LOG_DIR}" "${LAB_ROOT}" "${UPSTREAM_ABS}" VALIDATED_LOG_DIR "--log-dir" 2>/dev/null
+    resolve_and_validate_log_dir "${CUSTOM_LOG_DIR}" "${LAB_ROOT}" "${UPSTREAM_ABS}" VALIDATED_LOG_DIR "--log-dir" 2>/dev/null || {
+      emit_error_json 2 "${CMD}" "Failed to resolve validated --log-dir path"
+      exit 2
+    }
   else
     resolve_and_validate_log_dir "${CUSTOM_LOG_DIR}" "${LAB_ROOT}" "${UPSTREAM_ABS}" VALIDATED_LOG_DIR "--log-dir" || exit 2
   fi
@@ -470,7 +473,10 @@ if [ "${LOG_DIR_SET}" -eq 1 ]; then
         emit_error_json 2 "${CMD}" "${SBX_GUARD_ERR:-Invalid sandbox path}"
         exit 2
       fi
-      resolve_and_validate_sandbox_dest "${SANDBOX_DIR}" "${LAB_ROOT}" SANDBOX_ABS "sandbox destination" 2>/dev/null
+      resolve_and_validate_sandbox_dest "${SANDBOX_DIR}" "${LAB_ROOT}" SANDBOX_ABS "sandbox destination" 2>/dev/null || {
+        emit_error_json 2 "${CMD}" "Failed to resolve validated sandbox path"
+        exit 2
+      }
     else
       resolve_sandbox || exit 2
     fi
@@ -498,7 +504,10 @@ else
       emit_error_json 2 "${CMD}" "${SBX_GUARD_ERR:-Invalid sandbox path}"
       exit 2
     fi
-    resolve_and_validate_sandbox_dest "${SANDBOX_DIR}" "${LAB_ROOT}" SANDBOX_ABS "sandbox destination" 2>/dev/null
+    resolve_and_validate_sandbox_dest "${SANDBOX_DIR}" "${LAB_ROOT}" SANDBOX_ABS "sandbox destination" 2>/dev/null || {
+      emit_error_json 2 "${CMD}" "Failed to resolve validated sandbox path"
+      exit 2
+    }
   else
     resolve_sandbox || exit 2
   fi

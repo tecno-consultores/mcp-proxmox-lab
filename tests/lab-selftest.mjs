@@ -119,6 +119,29 @@ function testPathGuards() {
     ]);
     assert.equal(okSbx.status, 0);
     assert.equal(okSbx.stdout, path.join(tmpBase, 'ok-sbx'));
+
+    // 4. L5-01: Unsearchable (0000) ancestor directories MUST fail closed without prefix-stripping or raw cd leaks
+    const lockedDir = path.join(tmpBase, 'locked-dir');
+    fs.mkdirSync(lockedDir, { recursive: true });
+    fs.chmodSync(lockedDir, 0o000);
+    try {
+      const lockedLog = runBash([
+        '-c',
+        `set -euo pipefail; source "${GUARD_SH}"; OUT=""; if resolve_and_validate_log_dir "${lockedDir}/tmp/pwn" "${LAB_ROOT}" "${fakeUpstream}" OUT "--log-dir"; then echo "LEAK:$OUT"; exit 0; else exit 1; fi`,
+      ]);
+      assert.equal(lockedLog.status, 1, `Unsearchable ancestor must fail closed, got stdout=${lockedLog.stdout}`);
+      assert.equal(lockedLog.stdout.includes('LEAK:'), false);
+      assert.equal(lockedLog.stderr.includes('cd:'), false, `Must not leak raw cd error: ${lockedLog.stderr}`);
+
+      const lockedSbx = runBash([
+        '-c',
+        `set -euo pipefail; source "${GUARD_SH}"; OUT=""; resolve_and_validate_sandbox_dest "${lockedDir}/sbx" "${LAB_ROOT}" OUT "sandbox"`,
+      ]);
+      assert.notEqual(lockedSbx.status, 0);
+      assert.equal(lockedSbx.stderr.includes('cd:'), false, `Must not leak raw cd error: ${lockedSbx.stderr}`);
+    } finally {
+      fs.chmodSync(lockedDir, 0o700);
+    }
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
@@ -168,7 +191,31 @@ function testRunLabCliAndRuleZeroGuards() {
       assert.equal(resNorm.status, 2, `Expected RC=2 in normal mode for --log-dir '${badLog}'`);
     }
 
-    // 3b. L3-02 & L3-08: Unwritable valid --log-dir emits valid JSON + 0 stray stderr; clean rejects --log-dir inside sandbox
+    // 3b. L3-02, L3-08 & L5-01: Unwritable/unsearchable --log-dir & LAB_UPSTREAM_DIR emit valid JSON + 0 stderr; clean rejects nested --log-dir
+    const lockedCliDir = path.join(tmpBase, 'locked-cli-dir');
+    const validLogDir = path.join(tmpBase, 'valid-logs');
+    fs.mkdirSync(lockedCliDir, { recursive: true });
+    fs.chmodSync(lockedCliDir, 0o000);
+    try {
+      const lockedLogCli = runBash([RUN_LAB, '--json', '--log-dir', `${lockedCliDir}/tmp/pwn`, 'help'], {
+        SANDBOX_DIR: sandboxPath,
+        LAB_UPSTREAM_DIR: fakeUpstream,
+      });
+      assert.equal(lockedLogCli.status, 2, `Expected RC=2 on unsearchable --log-dir, got ${lockedLogCli.status}`);
+      assert.equal(lockedLogCli.stderr, '', 'Unsearchable --log-dir in --json must emit 0 stray stderr');
+      assert.equal(JSON.parse(lockedLogCli.stdout).exit_code, 2);
+
+      const lockedUpCli = runBash([RUN_LAB, '--json', '--log-dir', validLogDir, 'help'], {
+        SANDBOX_DIR: sandboxPath,
+        LAB_UPSTREAM_DIR: lockedCliDir,
+      });
+      assert.equal(lockedUpCli.status, 0, `Expected RC=0 on help with unsearchable LAB_UPSTREAM_DIR, got ${lockedUpCli.status}`);
+      assert.equal(lockedUpCli.stderr, '');
+      assert.equal(JSON.parse(lockedUpCli.stdout).ok, true);
+    } finally {
+      fs.chmodSync(lockedCliDir, 0o700);
+    }
+
     const unwritable = runBash([RUN_LAB, '--json', '--log-dir', '/nonexistent-top-level-logdir', 'all'], {
       SANDBOX_DIR: sandboxPath,
       LAB_UPSTREAM_DIR: fakeUpstream,
