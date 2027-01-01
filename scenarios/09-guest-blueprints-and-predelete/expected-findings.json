@@ -1,18 +1,18 @@
 {
   "schema_version": "1.0.0",
-  "scenario": "08-guest-blueprints-and-predelete",
+  "scenario": "09-guest-blueprints-and-predelete",
   "target": "mcp-proxmox-rest",
   "mode": "nominal-and-guardrail",
   "expected_status": "PASS",
   "controls": [
-    "REQ-124",
-    "REQ-125",
-    "REQ-126",
     "REQ-127",
     "REQ-128",
     "REQ-129",
     "REQ-130",
-    "REQ-131"
+    "REQ-131",
+    "REQ-132",
+    "REQ-133",
+    "REQ-134"
   ],
   "assertions": [
     "provision_guest_export_manifest_dry_run_and_live_0600_oexcl",

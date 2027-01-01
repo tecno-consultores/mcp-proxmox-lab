@@ -247,7 +247,7 @@ async function runScenario01Virgin() {
     },
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'mcp-proxmox-lab-virgin', version: '1.3.0' });
+  const client = new Client({ name: 'mcp-proxmox-lab-virgin', version: '1.4.0' });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {
@@ -1360,7 +1360,7 @@ async function runScenario07CuratedGuestProvisioning() {
   return verified;
 }
 
-async function runScenario08GuestBlueprintsAndPredelete() {
+async function runScenario09GuestBlueprintsAndPredelete() {
   const verified = new Set();
   const {
     createProvisionGuestHandler,
@@ -1645,6 +1645,251 @@ async function runScenario08GuestBlueprintsAndPredelete() {
   return verified;
 }
 
+async function runScenario08PdmGaFederation() {
+  const verified = new Set();
+  const { ProxmoxRestClient } = await loadUpstream('proxmox/restClient.js');
+  const { collectLiveFleetSnapshot, TargetClientPool } = await loadUpstream('proxmox/liveCollector.js');
+  const { parseFleetInventoryContent } = await loadUpstream('config/inventory.js');
+  const { run360Diagnostics } = await loadUpstream('services/diagnostics.js');
+  const { createLiveMutationHandlers } = await loadUpstream('mcp/liveMutationHandlers.js');
+  const { createProxmoxMcpServer } = await loadUpstream('server.js');
+  const { Client } = await loadUpstreamNodeModule('@modelcontextprotocol/sdk/dist/esm/client/index.js');
+  const { InMemoryTransport } = await loadUpstreamNodeModule('@modelcontextprotocol/sdk/dist/esm/inMemory.js');
+  const certDir = path.join(SANDBOX, '08-pdm-1-ga-federation', 'certs');
+  const { key, cert, sha256 } = generateSelfSignedCert(certDir, 'pdm-ga-1', { isCa: true });
+
+  const GIB = 1024 * 1024 * 1024;
+  const NOW_MS = 1_766_000_000_000;
+  let serverMode = 'nominal';
+  const observed = [];
+
+  const srv = https.createServer({ key, cert, minVersion: 'TLSv1.3' }, (req, res) => {
+    const protocol = typeof req.socket.getProtocol === 'function' ? req.socket.getProtocol() : null;
+    observed.push({
+      method: req.method,
+      url: req.url,
+      auth: req.headers.authorization,
+      protocol,
+    });
+    const send = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (serverMode === 'down') {
+      return send(503, { error: 'service_unavailable' });
+    }
+    if (req.url === '/api2/json/version') {
+      return send(200, { data: { version: '1.0.0', release: '1.0' } });
+    }
+    if (req.url === '/api2/json/remotes') {
+      return send(200, {
+        data: [
+          { id: 'dc-east', type: 'pve', folder: 'prod/us-east' },
+          { id: 'dc-west', type: 'pbs', folder: 'prod/us-west', disable: true },
+          { id: 'dc-dr', type: 'pve', status: 'offline' },
+        ],
+      });
+    }
+    if (req.url === '/api2/json/resources') {
+      if (serverMode === 'rbac403') {
+        return send(403, { error: 'forbidden' });
+      }
+      return send(200, {
+        data: [
+          {
+            type: 'node',
+            remote: 'dc-east',
+            node: 'pve-01',
+            status: 'online',
+            cpu: 0.28,
+            maxcpu: 16,
+            mem: 16 * GIB,
+            maxmem: 64 * GIB,
+          },
+          {
+            type: 'qemu',
+            remote: 'dc-east',
+            node: 'pve-01',
+            vmid: 101,
+            name: 'db-primary',
+            status: 'running',
+            tags: 'prod;db',
+          },
+          {
+            type: 'storage',
+            remote: 'dc-east',
+            storage: 'ceph-rbd',
+            plugintype: 'rbd',
+            status: 'available',
+            disk: 400 * GIB,
+            maxdisk: 1000 * GIB,
+          },
+          {
+            type: 'pbs-datastore',
+            remote: 'dc-west',
+            datastore: 'main-backups',
+            disk: 250 * GIB,
+            maxdisk: 1000 * GIB,
+            dedup: 3.1,
+            last_verify_age_hours: 4,
+            prune_configured: true,
+            gc_last_age_days: 1,
+          },
+        ],
+      });
+    }
+    if (req.url === '/api2/json/resources/list') {
+      return serverMode === 'rbac403' ? send(403, { error: 'forbidden' }) : send(404, { error: 'not_found' });
+    }
+    if (req.url === '/api2/json/resources/status') {
+      return send(200, { data: { remotes: 3, failed_tasks: 1 } });
+    }
+    if (req.url === '/api2/json/nodes/localhost/tasks') {
+      return send(200, {
+        data: [
+          { upid: 'UPID:pdm:01:01:01:6760:remote-sync::auditor@pdm:', endtime: Math.floor(NOW_MS / 1000) - 600, status: 'ERROR: timeout' },
+        ],
+      });
+    }
+    if (req.url === '/api2/json/ceph') {
+      return send(200, {
+        data: [
+          { remote: 'dc-east', health: { status: 'HEALTH_OK' } },
+          { remote: 'dc-dr', status: 'HEALTH_WARN' },
+        ],
+      });
+    }
+    if (req.url === '/api2/json/sdn') {
+      return send(200, { data: [{ id: 'evpn-prod', state: 'ok' }] });
+    }
+    return send(404, { error: 'not_found' });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  let pdmClient = null;
+  try {
+    const pdmTarget = {
+      id: 'pdm-ga-01',
+      name: 'Lab PDM 1.0 GA',
+      kind: 'pdm',
+      host: `https://127.0.0.1:${port}`,
+      port,
+      tokenId: 'auditor@pdm!ga',
+      tokenSecretEnv: 'LAB_PDM_SECRET',
+      tlsFingerprintSha256: sha256,
+      allowWrites: false,
+      tags: ['lab'],
+    };
+    pdmClient = new ProxmoxRestClient(pdmTarget, 'FAKE_TEST_ONLY_PDM_SECRET_0001', {
+      urlPolicy: { allowedCidrs: ['127.0.0.1/32'], allowedHosts: ['127.0.0.1'] },
+    });
+
+    // 1. Real loopback HTTPS TLS 1.3 + SHA-256 pin + PDMAPIToken header
+    const ver = await pdmClient.getJson('/api2/json/version');
+    assert.equal(ver?.data?.version, '1.0.0');
+    const verObs = observed[observed.length - 1];
+    assert.equal(verObs.protocol, 'TLSv1.3');
+    assert.equal(verObs.auth, 'PDMAPIToken=auditor@pdm!ga:FAKE_TEST_ONLY_PDM_SECRET_0001');
+    verified.add('pdm_tls13_pin_and_pdmapitoken_header_verified');
+
+    // 2. Real federated collection + worst Ceph health + 360 diagnostics
+    const snap = await collectLiveFleetSnapshot(pdmClient, pdmTarget, NOW_MS, 'full');
+    assert.equal(snap.quorate, true);
+    assert.equal(snap.nodes[0]?.node, 'dc-east/pve-01');
+    assert.equal(snap.workloads.length, 1);
+    assert.ok(snap.workloads[0].tags.includes('folder:prod/us-east'));
+    assert.equal(snap.storagePools[0]?.name, 'dc-east/ceph-rbd');
+    assert.equal(snap.pbsDatastores[0]?.name, 'dc-west/main-backups');
+    assert.equal(snap.cephHealth, 'HEALTH_WARN');
+    assert.equal(snap.failedTaskCount, 1);
+    assert.ok((snap.warnings ?? []).some((w) => w.includes('dc-west')));
+    const diag = run360Diagnostics(snap);
+    assert.ok(diag.cluster && diag.storage && diag.workloads && diag.backups);
+    verified.add('pdm_federated_snapshot_and_worst_ceph_health_verified');
+
+    // 3. RBAC HTTP 403 warning + fail-closed allow_writes=true inventory & client mutation refusal
+    serverMode = 'rbac403';
+    const rbacSnap = await collectLiveFleetSnapshot(pdmClient, pdmTarget, NOW_MS, 'full');
+    assert.ok((rbacSnap.warnings ?? []).some((w) => /PDMAPIToken.*403|Auditor/i.test(w)));
+    assert.throws(
+      () =>
+        parseFleetInventoryContent(
+          JSON.stringify({
+            targets: [
+              {
+                id: 'pdm-mut',
+                name: 'PDM Mutable Trap',
+                kind: 'pdm',
+                host: 'https://pdm.internal.example:8443',
+                port: 8443,
+                token_id: 'auditor@pdm!ga',
+                token_secret_env: 'LAB_PDM_SECRET',
+                allow_writes: true,
+              },
+            ],
+          }),
+          'lab-pdm.json'
+        ),
+      (err) => err?.code === 'PERMISSION_DENIED'
+    );
+    const seenCountBeforeWrite = observed.length;
+    const pdmPool = new TargetClientPool({
+      env: { LAB_PDM_SECRET: 'FAKE_TEST_ONLY_PDM_SECRET_0001' },
+      clientOptions: { urlPolicy: { allowedCidrs: ['127.0.0.1/32'], allowedHosts: ['127.0.0.1'] } },
+    });
+    const mcpServer = createProxmoxMcpServer({
+      inventory: { targets: [pdmTarget] },
+      toolsetProfile: 'full',
+      allowWrites: true,
+      handlers: createLiveMutationHandlers({ clientPool: pdmPool }),
+      principal: {
+        principalId: 'lab-admin',
+        authMethod: 'stdio_local',
+        role: 'admin',
+        scopes: new Set(['proxmox:read', 'proxmox:audit', 'proxmox:mutate', 'proxmox:semaphore']),
+        toolsetProfile: 'full',
+      },
+    });
+    const [mcpClientTx, mcpServerTx] = InMemoryTransport.createLinkedPair();
+    const mcpClient = new Client({ name: 'mcp-proxmox-lab-pdm', version: '1.4.0' });
+    await mcpServer.connect(mcpServerTx);
+    await mcpClient.connect(mcpClientTx);
+    try {
+      const mutRes = await mcpClient.callTool({
+        name: 'proxmox_manage_snapshot',
+        arguments: {
+          target_id: 'pdm-ga-01',
+          dry_run: false,
+          params: { action: 'create', node: 'pve-01', kind: 'qemu', vmid: 101, snapname: 'pdm-block' },
+        },
+      });
+      assert.equal(mutRes.structuredContent?.ok, false);
+      assert.equal(mutRes.structuredContent?.status, 'ERROR');
+      assert.equal(mutRes.structuredContent?.data?.code, 'PERMISSION_DENIED');
+    } finally {
+      await mcpClient.close();
+      await mcpServer.close();
+      await pdmPool.close();
+    }
+    assert.equal(observed.length, seenCountBeforeWrite, 'PDM write refusal must emit zero outbound HTTP requests');
+    verified.add('pdm_rbac_403_warning_and_readonly_write_refusal_verified');
+
+    // 4. All core probes failing -> fail-closed TRANSPORT_ERROR
+    serverMode = 'down';
+    await assert.rejects(
+      () => collectLiveFleetSnapshot(pdmClient, pdmTarget, NOW_MS, 'full'),
+      (err) => err?.code === 'TRANSPORT_ERROR'
+    );
+    verified.add('pdm_all_core_probes_failed_throws_transport_error');
+  } finally {
+    if (pdmClient) await pdmClient.close();
+    await closeHttpServer(srv);
+  }
+
+  return verified;
+}
+
 const SCENARIOS = [
   ['01-virgin-inventory', runScenario01Virgin],
   ['02-nominal-pve-pbs-semaphore', runScenario02NominalTlsPin],
@@ -1653,7 +1898,8 @@ const SCENARIOS = [
   ['05-safe-mode-3phase-and-chaos-proxy', runScenario05SafeModeAndChaosProxy],
   ['06-mcp-tool-poisoning-and-promptfoo', runScenario06ToolPoisoningAndPromptfoo],
   ['07-curated-guest-provisioning', runScenario07CuratedGuestProvisioning],
-  ['08-guest-blueprints-and-predelete', runScenario08GuestBlueprintsAndPredelete],
+  ['08-pdm-1-ga-federation', runScenario08PdmGaFederation],
+  ['09-guest-blueprints-and-predelete', runScenario09GuestBlueprintsAndPredelete],
 ];
 
 async function main() {

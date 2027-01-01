@@ -2,11 +2,24 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-01
+
 ### Added
-- **Scenario `08-guest-blueprints-and-predelete` (`@sinfallas/mcp-proxmox-rest` `v3.1.0`, `REQ-124..REQ-131`):** Added offline Ground-Truth scenario verifying `proxmox_provision_guest` `export_manifest` (`dry_run` + `live` `0600` + `.sha256` `O_EXCL`), `proxmox_export_guest_blueprint` full graph capture + dual RBAC gate (`viewer` JSON allowed, `write_file=true` denied), PBS-agnostic `pre_delete` tombstone (`pve_vzdump` + `TEMPLATE_GUEST` blocker), RFC 5737 `sanitize_network` fail-closed drift refusal, and live guest-level `proxmox_diff_config`.
+- **Scenario `09-guest-blueprints-and-predelete` (`@sinfallas/mcp-proxmox-rest` `v3.2.0`, `ADR-0010`, `REQ-127..REQ-134`):** Added 9th offline Ground-Truth scenario verifying `proxmox_provision_guest` `export_manifest` (`dry_run` + `live` `0600` + `.sha256` `O_EXCL`), `proxmox_export_guest_blueprint` full graph capture + dual RBAC gate (`viewer` JSON allowed, `write_file=true` denied), PBS-agnostic `pre_delete` tombstone (`pve_vzdump` + `TEMPLATE_GUEST` blocker), RFC 5737 `sanitize_network` fail-closed drift refusal, and live guest-level `proxmox_diff_config`.
 
 ### Changed
-- Aligned Scenarios `01` (`30/23/6`) and `06` (`30`-tool poisoning sweep) with `@sinfallas/mcp-proxmox-rest` `v3.1.0` (`MAX_MCP_TOOLS = 30`, ADR-0010).
+- Aligned Scenarios `01` (`30/23/6`) and `06` (`30`-tool poisoning sweep), `architecture/mcp-proxmox-lab.calm.json`, `README.md`, and `llms.txt` to `v1.5.0` covering `@sinfallas/mcp-proxmox-rest` `v3.2.0` (`MAX_MCP_TOOLS = 30`, ADR-0010) across `9` offline scenarios + opt-in `live` suite.
+
+## [1.4.0] - 2027-01-01
+
+### Added
+- **Scenario `08-pdm-1-ga-federation` (Proxmox Datacenter Manager 1.0 GA Ground-Truth):** Added 8th offline Ground-Truth scenario exercising `@sinfallas/mcp-proxmox-rest v3.1.0` (`REQ-124..REQ-126`) over real loopback HTTPS `TLSv1.3` with SHA-256 certificate pinning:
+  - Verifies native `PDMAPIToken=<user>!<token>:<secret>` header formatting and `TLSv1.3` handshake.
+  - Verifies end-to-end `collectLiveFleetSnapshot` federated correlation (`<remote>/<node>` scoping, folder-prefixed workload tags, storage pools, PBS datastores, worst-case Ceph health aggregation `HEALTH_WARN`, 24h failed tasks, disabled/offline remote warnings, and `runFleet360Diagnostics` scoring).
+  - Verifies fail-closed `PDMAPIToken` HTTP `403` RBAC Auditor warning, `parseFleetInventoryContent` rejection of `allow_writes: true` on `kind: 'pdm'` (`PERMISSION_DENIED`), zero-outbound-request refusal on `proxmox_manage_snapshot` over `InMemoryTransport`, and fail-closed `TRANSPORT_ERROR` when all core PDM probes fail (`503`).
+
+### Changed
+- Aligned `architecture/mcp-proxmox-lab.calm.json`, `README.md`, `TESTING.md`, and `llms.txt` to `v1.4.0` covering `@sinfallas/mcp-proxmox-rest v3.1.0` across `8` offline scenarios + opt-in `live` suite.
 
 ## [1.3.0] - 2026-12-31
 

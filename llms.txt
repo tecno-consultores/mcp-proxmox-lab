@@ -1,5 +1,5 @@
 # mcp-proxmox-lab
-> QA-11X v3.30 Ground-Truth Laboratory for @sinfallas/mcp-proxmox-rest v3.1.0 (Zero-Footprint, Rule Zero, 8 Offline Scenarios + Opt-In Live Suite).
+> QA-11X v3.30 Ground-Truth Laboratory for @sinfallas/mcp-proxmox-rest v3.2.0 (Zero-Footprint, Rule Zero, 9 Offline Scenarios + Opt-In Live Suite).
 
 - Offline Entry: `./harness/run-lab.sh --json all && ./harness/run-lab.sh clean`
 - Opt-In Live Entry (RO default; reversible writes require `--allow-writes --test-vmid <id>`): `./harness/run-lab.sh --json live --inventory <0600-path> [--env-file <0600-path>]`
