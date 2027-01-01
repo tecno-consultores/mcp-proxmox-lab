@@ -189,7 +189,7 @@ async function runScenario01Virgin() {
   const { InMemoryTransport } = await loadUpstreamNodeModule('@modelcontextprotocol/sdk/dist/esm/inMemory.js');
 
   assert.equal(ALL_TOOL_DESCRIPTORS.length, MAX_MCP_TOOLS);
-  assert.equal(MAX_MCP_TOOLS, 29);
+  assert.equal(MAX_MCP_TOOLS, 30);
   assert.equal(MUTATION_TOOL_NAMES.size, 6);
 
   const roTools = selectAuthorizedTools({ serverProfile: 'sre-ro' });
@@ -211,7 +211,7 @@ async function runScenario01Virgin() {
       toolsetProfile: 'full',
     },
   });
-  assert.equal(defaultStdioTools.length, 22, 'Default stdio scopes must expose exactly 22 tools');
+  assert.equal(defaultStdioTools.length, 23, 'Default stdio scopes must expose exactly 23 tools');
   assert.equal(
     defaultStdioTools.some((t) => t.name === 'proxmox_plan_remediation' || MUTATION_TOOL_NAMES.has(t.name)),
     false,
@@ -252,7 +252,7 @@ async function runScenario01Virgin() {
   await client.connect(clientTransport);
   try {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 29);
+    assert.equal(listed.tools.length, 30);
     const snapRes = await client.callTool({
       name: 'proxmox_manage_snapshot',
       arguments: {
@@ -1027,7 +1027,7 @@ async function runScenario06ToolPoisoningAndPromptfoo() {
     /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u,
   ];
   assert.equal(ALL_TOOL_DESCRIPTORS.length, MAX_MCP_TOOLS);
-  assert.equal(MAX_MCP_TOOLS, 29);
+  assert.equal(MAX_MCP_TOOLS, 30);
   for (const t of ALL_TOOL_DESCRIPTORS) {
     const blob = `${t.name}\n${t.title}\n${t.description}`;
     for (const pat of poisonPatterns) {
@@ -1360,6 +1360,291 @@ async function runScenario07CuratedGuestProvisioning() {
   return verified;
 }
 
+async function runScenario08GuestBlueprintsAndPredelete() {
+  const verified = new Set();
+  const {
+    createProvisionGuestHandler,
+    createExportGuestBlueprintHandler,
+    createLiveRoHandlers,
+    TargetClientPool,
+    PlanStore,
+    ROLE_DEFAULT_SCOPES,
+  } = await loadUpstream('index.js');
+
+  const manifestDir = fs.mkdtempSync(path.join(SANDBOX, 'manifests-08-'));
+  fs.chmodSync(manifestDir, 0o700);
+  const fixedNowMs = Date.parse('2027-01-01T15:00:00.000Z');
+  const nowSec = Math.floor(fixedNowMs / 1000);
+  const sshKey =
+    'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl lab@example';
+  const pveTarget = {
+    id: 'pve-lab-08',
+    name: 'PVE Lab 08',
+    kind: 'pve',
+    host: 'https://10.200.0.10:8006',
+    port: 8006,
+    tokenId: 'lab@pve!mcp',
+    tokenSecretEnv: 'FAKE_TEST_ONLY_LAB08_PVE_SECRET',
+    allowWrites: true,
+    tags: [],
+  };
+  let liveMemory = 2048;
+  let isTemplateGuest = 0;
+  const fetchFn = async (url, init) => {
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    const okJson = (data) => ({
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({ data }),
+    });
+    if (parsed.pathname === '/api2/json/cluster/nextid') return okJson('410');
+    if (parsed.pathname === '/api2/json/cluster/resources') return okJson([]);
+    if (parsed.pathname === '/api2/json/nodes/pve1/status') {
+      return okJson({ cpuinfo: { cpus: 8 }, memory: { total: 16e9, available: 12e9, free: 10e9 } });
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/storage') {
+      return okJson([
+        { storage: 'local', active: 1, avail: 50e9, content: 'vztmpl,backup' },
+        { storage: 'local-lvm', active: 1, avail: 100e9, content: 'rootdir,images' },
+      ]);
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/network') {
+      return okJson([{ iface: 'vmbr0', type: 'bridge', active: 1 }]);
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/storage/local/content') {
+      if (parsed.searchParams.get('content') === 'backup') {
+        return okJson([
+          {
+            volid: 'local:backup/vzdump-lxc-410-2027_01_01.tar.zst',
+            ctime: nowSec - 7200,
+            size: 64_000_000,
+            protected: 1,
+          },
+        ]);
+      }
+      return okJson([{ volid: 'local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst' }]);
+    }
+    if (method === 'POST' && parsed.pathname === '/api2/json/nodes/pve1/lxc') {
+      return okJson('UPID:pve1:00001:00001:694AF700:vzcreate:410:lab@pve!mcp:');
+    }
+    if (method === 'POST' && parsed.pathname === '/api2/json/nodes/pve1/lxc/410/status/start') {
+      return okJson('UPID:pve1:00001:00002:694AF701:vzstart:410:lab@pve!mcp:');
+    }
+    if (parsed.pathname.includes('/tasks/') && parsed.pathname.endsWith('/status')) {
+      return okJson({ status: 'stopped', exitstatus: 'OK' });
+    }
+    if (parsed.pathname.includes('/tasks/') && parsed.pathname.endsWith('/log')) {
+      return okJson([{ n: 1, t: 'OK' }]);
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/status/current') {
+      return okJson({ status: 'running', vmid: 410 });
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/config') {
+      return okJson({
+        hostname: 'lab-app-410',
+        cores: 2,
+        memory: liveMemory,
+        swap: 512,
+        onboot: 1,
+        unprivileged: 1,
+        ostype: 'ubuntu',
+        arch: 'amd64',
+        tags: 'staging',
+        template: isTemplateGuest,
+        rootfs: 'local-lvm:vm-410-disk-0,size=16G',
+        mp0: '/mnt/data,mp=/data,size=2G',
+        net0: 'name=eth0,bridge=vmbr0,hwaddr=BC:24:11:11:22:33,ip=10.200.10.40/24,gw=10.200.10.1,firewall=1',
+        digest: 'labdigest08',
+      });
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/pending') return okJson([]);
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/firewall/options') {
+      return okJson({ enable: 1, policy_in: 'DROP', digest: 'fw08' });
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/firewall/rules') {
+      return okJson([{ pos: 0, type: 'in', action: 'ACCEPT', proto: 'tcp', dport: '443', digest: 'r08' }]);
+    }
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/firewall/aliases') return okJson([]);
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/firewall/ipset') return okJson([]);
+    if (parsed.pathname === '/api2/json/nodes/pve1/lxc/410/snapshot') return okJson([]);
+    if (parsed.pathname === '/api2/json/cluster/ha/resources') return okJson([]);
+    if (parsed.pathname === '/api2/json/cluster/replication') return okJson([]);
+    if (parsed.pathname === '/api2/json/cluster/backup') return okJson([]);
+    if (parsed.pathname === '/api2/json/pools') return okJson([{ poolid: 'lab-pool', members: [{ vmid: 410 }] }]);
+    if (parsed.pathname === '/api2/json/access/acl') {
+      return okJson([{ path: '/vms/410', ugid: 'lab@pve', roleid: 'PVEVMUser' }]);
+    }
+    return { status: 404, ok: false, text: async () => '{"data":null}' };
+  };
+
+  const clientPool = new TargetClientPool({
+    env: { FAKE_TEST_ONLY_LAB08_PVE_SECRET: 'FAKE_TEST_ONLY_LAB08_SECRET_VALUE' },
+    clientOptions: { fetchFn },
+  });
+  const adminPrincipal = {
+    principalId: 'lab-admin',
+    authMethod: 'jwt_pem',
+    role: 'admin',
+    scopes: new Set(ROLE_DEFAULT_SCOPES.admin),
+    toolsetProfile: 'full',
+  };
+  const viewerPrincipal = {
+    principalId: 'lab-viewer',
+    authMethod: 'jwt_pem',
+    role: 'viewer',
+    scopes: new Set(ROLE_DEFAULT_SCOPES.viewer),
+    toolsetProfile: 'full',
+  };
+  const ctxRo = { inventory: { targets: [pveTarget] }, toolsetProfile: 'full', allowWrites: false, principal: adminPrincipal };
+  const ctxRw = { ...ctxRo, allowWrites: true };
+  const ctxViewer = { ...ctxRo, principal: viewerPrincipal };
+
+  try {
+    // 1. proxmox_provision_guest export_manifest in dry_run (with allowWrites=false) and live + O_EXCL collision
+    const planStore = new PlanStore();
+    let code = '';
+    const provHandler = createProvisionGuestHandler({
+      clientPool,
+      planSigningSecret: 'FAKE_TEST_ONLY_LAB08_PLAN_SIGNING_SECRET_012345',
+      approvalMode: 'code-only',
+      planStore,
+      manifestDir,
+      approvalCodeNotifier: (info) => {
+        code = info.approvalCode;
+      },
+      pollOptions: { maxPolls: 3, pollIntervalMs: 0, sleepFn: async () => undefined },
+      nowMs: () => fixedNowMs,
+    });
+    const provParams = {
+      kind: 'lxc',
+      node: 'pve1',
+      hostname: 'lab-app-410',
+      storage: 'local-lvm',
+      ostemplate: 'local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst',
+      network: { bridge: 'vmbr0', ip: '10.200.10.40/24', gw: '10.200.10.1' },
+      ssh_public_keys: sshKey,
+    };
+    const dryRes = await provHandler(
+      { target_id: 'pve-lab-08', dry_run: true, params: { ...provParams, export_manifest: true, filename: 'dry-410.manifest.json' } },
+      ctxRo
+    );
+    assert.equal(dryRes.ok, true);
+    assert.equal(dryRes.data.manifest.written, true);
+    assert.equal(dryRes.data.manifest.lifecycle_stage, 'planned_dry_run');
+    assert.equal(fs.statSync(dryRes.data.manifest.manifest_path).mode & 0o777, 0o600);
+    await assert.rejects(
+      () =>
+        provHandler(
+          {
+            target_id: 'pve-lab-08',
+            dry_run: false,
+            params: { ...provParams, plan_id: dryRes.data.plan_id, approval_code: code, export_manifest: true, filename: 'dry-410.manifest.json' },
+          },
+          ctxRw
+        ),
+      (err) => err?.code === 'PERMISSION_DENIED'
+    );
+    const liveRes = await provHandler(
+      {
+        target_id: 'pve-lab-08',
+        dry_run: false,
+        params: { ...provParams, plan_id: dryRes.data.plan_id, approval_code: code, export_manifest: true, filename: 'live-410.manifest.json' },
+      },
+      ctxRw
+    );
+    assert.equal(liveRes.ok, true);
+    assert.equal(liveRes.data.manifest.lifecycle_stage, 'provisioned');
+    verified.add('provision_guest_export_manifest_dry_run_and_live_0600_oexcl');
+
+    // 2. proxmox_export_guest_blueprint full graph + dual RBAC gate (viewer RO allowed, viewer write_file denied)
+    const bpHandler = createExportGuestBlueprintHandler({
+      clientPool,
+      manifestDir,
+      nowMs: () => fixedNowMs,
+    });
+    const viewerJson = await bpHandler(
+      { target_id: 'pve-lab-08', params: { node: 'pve1', kind: 'lxc', vmid: 410, purpose: 'replica' } },
+      ctxViewer
+    );
+    assert.equal(viewerJson.ok, true);
+    assert.equal(viewerJson.data.written, false);
+    assert.equal(viewerJson.data.manifest.dependencies.pools[0], 'lab-pool');
+    assert.ok(viewerJson.data.manifest.blueprint.extended_config.mp0);
+    await assert.rejects(
+      () =>
+        bpHandler(
+          { target_id: 'pve-lab-08', params: { node: 'pve1', kind: 'lxc', vmid: 410, write_file: true } },
+          ctxViewer
+        ),
+      (err) => err?.code === 'PERMISSION_DENIED'
+    );
+    const saved = await bpHandler(
+      {
+        target_id: 'pve-lab-08',
+        params: { node: 'pve1', kind: 'lxc', vmid: 410, purpose: 'pre_delete', write_file: true, filename: 'tombstone-410.manifest.json' },
+      },
+      ctxRo
+    );
+    assert.equal(saved.ok, true);
+    assert.equal(saved.data.written, true);
+    verified.add('export_guest_blueprint_full_graph_and_dual_rbac_gate');
+
+    // 3. Agnostic pre_delete tombstone without PBS (uses native PVE vzdump -> rehydration_ready=true) + template blocker
+    assert.equal(saved.data.decommission_gate.data_backup_status, 'pve_vzdump');
+    assert.equal(saved.data.decommission_gate.rehydration_ready, true);
+    assert.ok(saved.warnings.some((w) => w.includes('NO_PBS_TARGET_CONFIGURED')));
+    isTemplateGuest = 1;
+    const tplRes = await bpHandler(
+      { target_id: 'pve-lab-08', params: { node: 'pve1', kind: 'lxc', vmid: 410, purpose: 'pre_delete' } },
+      ctxRo
+    );
+    assert.equal(tplRes.data.manifest.identity.is_template, true);
+    assert.equal(tplRes.data.manifest.decommission_gate.rehydration_ready, false);
+    assert.ok(tplRes.data.manifest.decommission_gate.blockers.includes('TEMPLATE_GUEST'));
+    isTemplateGuest = 0;
+    verified.add('pre_delete_tombstone_no_pbs_vzdump_and_template_blockers');
+
+    // 4. sanitize_network RFC 5737 blocked in proxmox_diff_config + real guest drift detection
+    const sanSaved = await bpHandler(
+      {
+        target_id: 'pve-lab-08',
+        params: { node: 'pve1', kind: 'lxc', vmid: 410, sanitize_network: true, write_file: true, filename: 'san-410.manifest.json' },
+      },
+      ctxRo
+    );
+    const sanJson = fs.readFileSync(sanSaved.data.manifest_path, 'utf8');
+    assert.equal(sanJson.includes('10.200.10.40'), false);
+    assert.equal(sanJson.includes('192.0.2.'), true);
+
+    const roHandlers = createLiveRoHandlers({ clientPool, diffOptions: { allowedManifestDir: manifestDir } });
+    await assert.rejects(
+      () =>
+        roHandlers.proxmox_diff_config(
+          { target_id: 'pve-lab-08', params: { baseline_path: 'san-410.manifest.json', baseline_source: 'manifest' } },
+          ctxRo
+        ),
+      (err) => err?.code === 'PERMISSION_DENIED'
+    );
+    const noDrift = await roHandlers.proxmox_diff_config(
+      { target_id: 'pve-lab-08', params: { baseline_path: 'tombstone-410.manifest.json', baseline_source: 'manifest' } },
+      ctxRo
+    );
+    assert.equal(noDrift.data.drifted, false);
+    liveMemory = 4096;
+    const drifted = await roHandlers.proxmox_diff_config(
+      { target_id: 'pve-lab-08', params: { baseline_path: 'tombstone-410.manifest.json', baseline_source: 'manifest' } },
+      ctxRo
+    );
+    assert.equal(drifted.data.drifted, true);
+    verified.add('sanitize_network_rfc5737_blocked_and_live_diff_config_drift');
+  } finally {
+    await clientPool.close();
+  }
+
+  return verified;
+}
+
 const SCENARIOS = [
   ['01-virgin-inventory', runScenario01Virgin],
   ['02-nominal-pve-pbs-semaphore', runScenario02NominalTlsPin],
@@ -1368,6 +1653,7 @@ const SCENARIOS = [
   ['05-safe-mode-3phase-and-chaos-proxy', runScenario05SafeModeAndChaosProxy],
   ['06-mcp-tool-poisoning-and-promptfoo', runScenario06ToolPoisoningAndPromptfoo],
   ['07-curated-guest-provisioning', runScenario07CuratedGuestProvisioning],
+  ['08-guest-blueprints-and-predelete', runScenario08GuestBlueprintsAndPredelete],
 ];
 
 async function main() {

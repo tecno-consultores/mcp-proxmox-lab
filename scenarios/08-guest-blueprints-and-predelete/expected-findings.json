@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "08-guest-blueprints-and-predelete",
+  "target": "mcp-proxmox-rest",
+  "mode": "nominal-and-guardrail",
+  "expected_status": "PASS",
+  "controls": [
+    "REQ-124",
+    "REQ-125",
+    "REQ-126",
+    "REQ-127",
+    "REQ-128",
+    "REQ-129",
+    "REQ-130",
+    "REQ-131"
+  ],
+  "assertions": [
+    "provision_guest_export_manifest_dry_run_and_live_0600_oexcl",
+    "export_guest_blueprint_full_graph_and_dual_rbac_gate",
+    "pre_delete_tombstone_no_pbs_vzdump_and_template_blockers",
+    "sanitize_network_rfc5737_blocked_and_live_diff_config_drift"
+  ]
+}

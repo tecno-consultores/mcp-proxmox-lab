@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- **Scenario `08-guest-blueprints-and-predelete` (`@sinfallas/mcp-proxmox-rest` `v3.1.0`, `REQ-124..REQ-131`):** Added offline Ground-Truth scenario verifying `proxmox_provision_guest` `export_manifest` (`dry_run` + `live` `0600` + `.sha256` `O_EXCL`), `proxmox_export_guest_blueprint` full graph capture + dual RBAC gate (`viewer` JSON allowed, `write_file=true` denied), PBS-agnostic `pre_delete` tombstone (`pve_vzdump` + `TEMPLATE_GUEST` blocker), RFC 5737 `sanitize_network` fail-closed drift refusal, and live guest-level `proxmox_diff_config`.
+
+### Changed
+- Aligned Scenarios `01` (`30/23/6`) and `06` (`30`-tool poisoning sweep) with `@sinfallas/mcp-proxmox-rest` `v3.1.0` (`MAX_MCP_TOOLS = 30`, ADR-0010).
+
 ## [1.3.0] - 2026-12-31
 
 ### Added
