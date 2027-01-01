@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "scenario": "08-pdm-1-ga-federation",
+  "target": "mcp-proxmox-rest",
+  "mode": "nominal-and-guardrail",
+  "expected_status": "PASS",
+  "controls": ["REQ-124", "REQ-125", "REQ-126"],
+  "assertions": [
+    "pdm_tls13_pin_and_pdmapitoken_header_verified",
+    "pdm_federated_snapshot_and_worst_ceph_health_verified",
+    "pdm_rbac_403_warning_and_readonly_write_refusal_verified",
+    "pdm_all_core_probes_failed_throws_transport_error"
+  ]
+}

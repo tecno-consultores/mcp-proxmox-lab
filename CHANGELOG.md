@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2027-01-01
+
+### Added
+- **Scenario `08-pdm-1-ga-federation` (Proxmox Datacenter Manager 1.0 GA Ground-Truth):** Added 8th offline Ground-Truth scenario exercising `@sinfallas/mcp-proxmox-rest v3.1.0` (`REQ-124..REQ-126`) over real loopback HTTPS `TLSv1.3` with SHA-256 certificate pinning:
+  - Verifies native `PDMAPIToken=<user>!<token>:<secret>` header formatting and `TLSv1.3` handshake.
+  - Verifies end-to-end `collectLiveFleetSnapshot` federated correlation (`<remote>/<node>` scoping, folder-prefixed workload tags, storage pools, PBS datastores, worst-case Ceph health aggregation `HEALTH_WARN`, 24h failed tasks, disabled/offline remote warnings, and `runFleet360Diagnostics` scoring).
+  - Verifies fail-closed `PDMAPIToken` HTTP `403` RBAC Auditor warning, `parseFleetInventoryContent` rejection of `allow_writes: true` on `kind: 'pdm'` (`PERMISSION_DENIED`), zero-outbound-request refusal on `proxmox_manage_snapshot` over `InMemoryTransport`, and fail-closed `TRANSPORT_ERROR` when all core PDM probes fail (`503`).
+
+### Changed
+- Aligned `architecture/mcp-proxmox-lab.calm.json`, `README.md`, `TESTING.md`, and `llms.txt` to `v1.4.0` covering `@sinfallas/mcp-proxmox-rest v3.1.0` across `8` offline scenarios + opt-in `live` suite.
+
 ## [1.3.0] - 2026-12-31
 
 ### Added
